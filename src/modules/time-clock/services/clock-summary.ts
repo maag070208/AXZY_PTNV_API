@@ -5,11 +5,23 @@ import { localDateKey, startOfLocalDay } from "@core/utils/timezone";
  * de datos ni red. El servicio junta los datos y aquí se decide qué significan.
  */
 
-export type ConnectionState = "ONLINE" | "NO_RESPONSE" | "PAUSED_CREDENTIALS" | "NOT_READ";
+export type ConnectionState = "ONLINE" | "NO_RESPONSE" | "PAUSED_CREDENTIALS" | "NOT_READ" | "STALE";
+
+/**
+ * Un reloj que contesta pero lleva demasiado sin sincronizar no está «en línea»:
+ * sus checadas no llegan. El worker sincroniza cada 5 minutos; dos horas sin
+ * una corrida buena son 24 ciclos perdidos. Es el mismo umbral que usa el
+ * tablero de administración, para que las dos pantallas digan lo mismo.
+ */
+export const SYNC_STALE_AFTER_MS = 2 * 60 * 60 * 1000;
+
+export const isSyncStale = (lastSyncAt: Date | null, now: Date): boolean =>
+  !lastSyncAt || now.getTime() - lastSyncAt.getTime() > SYNC_STALE_AFTER_MS;
 
 export type AlertCode =
   | "NO_RESPONSE"
   | "CREDENTIALS"
+  | "STALE_SYNC"
   | "SUSPICIOUS_ROSTER"
   | "PENDING_REMOVALS"
   | "REAPPEARED"
@@ -20,6 +32,7 @@ export type AlertCode =
 export const ALERT_PRIORITY: AlertCode[] = [
   "NO_RESPONSE",
   "CREDENTIALS",
+  "STALE_SYNC",
   "SUSPICIOUS_ROSTER",
   "SYNC_ERROR",
   "PENDING_REMOVALS",
@@ -72,6 +85,7 @@ export const buildAlerts = (clock: ClockFacts, roster: RosterFacts): ClockAlert[
   const alerts: ClockAlert[] = [];
   if (clock.connection === "NO_RESPONSE") alerts.push({ code: "NO_RESPONSE", severity: "critical" });
   if (clock.connection === "PAUSED_CREDENTIALS") alerts.push({ code: "CREDENTIALS", severity: "critical" });
+  if (clock.connection === "STALE") alerts.push({ code: "STALE_SYNC", severity: "critical" });
   if (roster.suspicious) alerts.push({ code: "SUSPICIOUS_ROSTER", severity: "critical" });
   if (clock.lastSyncOk === false) alerts.push({ code: "SYNC_ERROR", severity: "warning" });
   if (roster.pendingRemovals > 0) {

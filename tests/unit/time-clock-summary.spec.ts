@@ -3,6 +3,8 @@ import {
   buildAlerts,
   classifyConnection,
   hourlyCounts,
+  isSyncStale,
+  SYNC_STALE_AFTER_MS,
   type ClockFacts,
   type RosterFacts,
 } from "../../src/modules/time-clock/services/clock-summary";
@@ -34,6 +36,22 @@ test.describe("clasificación de conexión", () => {
     expect(classifyConnection({ ok: true })).toBe("ONLINE");
     expect(classifyConnection({ ok: false, authError: true, message: "401" })).toBe("PAUSED_CREDENTIALS");
     expect(classifyConnection({ ok: false, authError: false, message: "ECONNREFUSED" })).toBe("NO_RESPONSE");
+  });
+});
+
+test.describe("sincronización detenida", () => {
+  const now = new Date("2026-12-01T18:00:00Z");
+
+  test("sin sincronización o con más de dos horas se considera detenida", () => {
+    expect(isSyncStale(null, now)).toBe(true);
+    expect(isSyncStale(new Date(now.getTime() - SYNC_STALE_AFTER_MS - 1), now)).toBe(true);
+    expect(isSyncStale(new Date(now.getTime() - SYNC_STALE_AFTER_MS + 60_000), now)).toBe(false);
+    expect(isSyncStale(new Date("2026-11-28T16:04:00Z"), now)).toBe(true);
+  });
+
+  test("un reloj sin sincronizar alerta en rojo aunque conteste", () => {
+    const [alert] = buildAlerts(clock({ connection: "STALE" }), roster());
+    expect(alert).toEqual({ code: "STALE_SYNC", severity: "critical" });
   });
 });
 

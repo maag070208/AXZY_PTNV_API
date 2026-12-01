@@ -194,14 +194,17 @@ export class PeopleDashboardService {
     const { date } = await this.today();
     const report = await this.weeklyAttendance.report({ date });
     const { summary } = report;
+    // `topPending` se recorta para la lista; `pendingPeople` es el total real
+    // (el pie del indicador no debe contar solo los que entran en la lista).
+    const pending = report.rows.filter((r) => r.totals.pendingExtraMin > 0);
     return {
       range: report.range,
       extraMin: summary.extraMin,
       approvedExtraMin: summary.approvedExtraMin,
       pendingExtraMin: summary.pendingExtraMin,
       rejectedExtraMin: summary.rejectedExtraMin,
-      topPending: report.rows
-        .filter((r) => r.totals.pendingExtraMin > 0)
+      pendingPeople: pending.length,
+      topPending: pending
         .sort((a, b) => b.totals.pendingExtraMin - a.totals.pendingExtraMin)
         .slice(0, 8)
         .map((r) => ({ userId: r.userId, name: r.name, departmentName: r.departmentName, pendingExtraMin: r.totals.pendingExtraMin })),
@@ -212,9 +215,10 @@ export class PeopleDashboardService {
   async setupGaps() {
     const { date } = await this.today();
     const today = new Date(`${date}T00:00:00.000Z`);
-    const since = new Date(today.getTime() - 30 * MS_PER_DAY);
+    // Mismo universo que «Empleados del reloj»: todos los números que checaron,
+    // no solo los de los últimos 30 días, para que las dos pantallas coincidan.
     const [clockNumbers, linked, withoutClock, withoutSchedule] = await Promise.all([
-      this.db.timeClockPunch.findMany({ where: { occurredAt: { gte: since } }, distinct: ["employeeNumber"], select: { employeeNumber: true } }),
+      this.db.timeClockPunch.findMany({ distinct: ["employeeNumber"], select: { employeeNumber: true } }),
       this.db.timeClockEmployee.findMany({ select: { employeeNumber: true } }),
       this.db.user.count({ where: { role: { in: personalRoles() }, active: true, timeClockEmployees: { none: {} } } }),
       this.db.user.count({

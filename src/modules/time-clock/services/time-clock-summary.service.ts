@@ -7,6 +7,7 @@ import {
   buildAlerts,
   classifyConnection,
   hourlyCounts,
+  isSyncStale,
   type ClockAlert,
   type ClockFacts,
   type ReadResult,
@@ -93,10 +94,9 @@ export class TimeClockSummaryService {
     const reappeared = await this.db.timeClockEmployee.count({
       where: { reappearedAt: { not: null }, user: { active: false } },
     });
-    const rosterNumbers = await this.db.timeClockRosterEntry.findMany({
-      where: { clock: { countsAttendance: true, url: { not: null } } },
-      select: { employeeNumber: true },
+    const rosterNumbers = await this.db.timeClockPunch.findMany({
       distinct: ["employeeNumber"],
+      select: { employeeNumber: true },
     });
     const linked = await this.db.timeClockEmployee.findMany({ select: { employeeNumber: true } });
     const linkedSet = new Set(linked.map((l) => l.employeeNumber));
@@ -135,11 +135,13 @@ export class TimeClockSummaryService {
             orderBy: { occurredAt: "desc" },
           })
         : [];
+      // Contesta pero no sincroniza: no está «en línea» aunque el equipo responda.
+      const readState = classifyConnection(device.read);
       const facts: ClockFacts = {
         serial: clock.serialNumber,
         name: clock.name,
         countsAttendance: clock.countsAttendance,
-        connection: classifyConnection(device.read),
+        connection: readState === "ONLINE" && isSyncStale(clock.syncedAt, now) ? "STALE" : readState,
         lastSyncAt: clock.syncedAt,
         lastSyncOk: lastSync ? lastSync.ok : null,
         lastSyncError: lastSync?.error ?? null,
@@ -153,6 +155,7 @@ export class TimeClockSummaryService {
         lastReadAt: device.read ? new Date(device.at).toISOString() : null,
         lastSyncAt: clock.syncedAt,
         lastSyncOk: facts.lastSyncOk,
+        lastSyncError: facts.lastSyncError,
         device: device.device,
         counts: device.counts,
         punchesToday: todays.length,
