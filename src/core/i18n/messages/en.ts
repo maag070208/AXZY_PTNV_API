@@ -82,6 +82,8 @@ export const en: Messages = {
     PERMISSION_EXCEPTION_NOT_FOUND: "The user has no exception for \"{{permission}}\"",
     CANNOT_REACTIVATE_SELF: "You cannot reactivate yourself from this endpoint",
     CATEGORY_IN_USE: "Cannot delete: {{count}} ticket(s) use this category",
+    INVALID_PROBLEM: "The problem does not exist or is inactive",
+    PROBLEM_CATEGORY_MISMATCH: "The problem does not belong to the ticket category",
     CATEGORY_NAME_TAKEN: "A category with that name already exists",
     CATEGORY_NOT_FOUND: "Category not found",
     CHANGES_ARRAY_REQUIRED: "changes must be a non-empty array",

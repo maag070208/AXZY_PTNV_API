@@ -36,6 +36,7 @@ const includeFull = {
   assignedTo: { select: { id: true, name: true, username: true, jobTitle: true } },
   department: { select: { id: true, name: true } },
   category: { select: { id: true, name: true, active: true } },
+  problem: { select: { id: true, name: true } },
   assignments: {
     include: {
       user: { select: { id: true, name: true, username: true, employeeNumber: true, jobTitle: true } },
@@ -178,11 +179,22 @@ export class TicketService {
     });
   }
 
+  /** La falla debe existir, estar activa y pertenecer a la categoría del ticket. */
+  private async assertProblemInCategory(problemId: string, categoryId: string | null) {
+    const problem = await this.db.ticketProblem.findUnique({
+      where: { id: problemId },
+      select: { active: true, categoryId: true },
+    });
+    if (!problem || !problem.active) throw new HttpError(400, "INVALID_PROBLEM");
+    if (!categoryId || problem.categoryId !== categoryId) throw new HttpError(400, "PROBLEM_CATEGORY_MISMATCH");
+  }
+
   async createTicket(data: {
     title: string;
     description: string;
     priority?: string;
     categoryId?: string;
+    problemId?: string | null;
     departmentId?: string;
     assignedToId?: string;
     createdById: string;
@@ -236,6 +248,8 @@ export class TicketService {
       if (!responsible?.active) throw new HttpError(400, "INVALID_ASSIGNEE");
     }
 
+    if (data.problemId) await this.assertProblemInCategory(data.problemId, data.categoryId ?? null);
+
     // El historial se guarda ya traducido, en el idioma del sistema.
     const lng = await systemLanguage();
     const createdTicket = await this.db.$transaction(async (tx) => {
@@ -245,6 +259,7 @@ export class TicketService {
           description: data.description,
           priority: (data.priority as any) ?? "MEDIUM",
           categoryId: data.categoryId ?? null,
+          problemId: data.problemId ?? null,
           departmentId,
           assignedToId: data.assignedToId ?? null,
           createdById: ownerId,
@@ -373,6 +388,7 @@ export class TicketService {
     status?: string;
     priority?: string;
     categoryId?: string | null;
+    problemId?: string | null;
     assignedToId?: string;
     departmentId?: string;
     closedBy?: string;
@@ -453,6 +469,26 @@ export class TicketService {
           ? t("ticketHistory.categoryChanged", { name: categoryName }, lng)
           : t("ticketHistory.categoryRemoved", {}, lng),
       });
+    }
+
+    // Falla: debe pertenecer a la categoría resultante. Si cambia la categoría
+    // sin mandar falla, se limpia la que ya no corresponde.
+    {
+      const effectiveCategoryId = data.categoryId !== undefined ? data.categoryId : existing.categoryId;
+      if (data.problemId !== undefined) {
+        if (data.problemId) {
+          await this.assertProblemInCategory(data.problemId, effectiveCategoryId);
+          if (data.problemId !== existing.problemId) updateData.problem = { connect: { id: data.problemId } };
+        } else if (existing.problemId) {
+          updateData.problem = { disconnect: true };
+        }
+      } else if (existing.problemId && data.categoryId !== undefined && data.categoryId !== existing.categoryId) {
+        const current = await this.db.ticketProblem.findUnique({
+          where: { id: existing.problemId },
+          select: { categoryId: true },
+        });
+        if (current?.categoryId !== effectiveCategoryId) updateData.problem = { disconnect: true };
+      }
     }
 
     if (data.assignedToId !== undefined && data.assignedToId !== existing.assignedToId) {

@@ -663,6 +663,9 @@ model Ticket {
   categoryId String?
   category   TicketCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
 
+  problemId String?
+  problem   TicketProblem? @relation(fields: [problemId], references: [id], onDelete: SetNull)
+
   createdById String
   createdBy   User   @relation("TicketCreatedBy", fields: [createdById], references: [id])
 
@@ -690,6 +693,7 @@ model Ticket {
   @@index([createdById])
   @@index([assignedToId])
   @@index([categoryId])
+  @@index([problemId])
   @@map("tickets")
 }
 
@@ -701,9 +705,27 @@ model TicketCategory {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  tickets Ticket[]
+  tickets  Ticket[]
+  problems TicketProblem[]
 
   @@map("ticket_categories")
+}
+
+// Catálogo de fallas (problemas) por categoría de ticket.
+model TicketProblem {
+  id         String         @id @default(uuid())
+  categoryId String
+  category   TicketCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  name       String
+  active     Boolean        @default(true)
+  sortOrder  Int            @default(0)
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+
+  tickets Ticket[]
+
+  @@unique([categoryId, name])
+  @@map("ticket_problems")
 }
 
 model TicketAssignment {

@@ -9,6 +9,7 @@ export const TicketCreateSchema = registry.register(
     description: z.string().min(3),
     priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),
     categoryId: z.string().optional(),
+    problemId: z.string().nullable().optional(),
     departmentId: z.string().optional(),
     assignedToId: z.string().optional(),
     /**
@@ -25,6 +26,7 @@ export const TicketUpdateSchema = registry.register(
     status: z.enum(["OPEN", "IN_PROGRESS", "CLOSED"]).optional(),
     priority: z.enum(["LOW", "MEDIUM", "HIGH", "URGENT"]).optional(),
     categoryId: z.string().nullable().optional(),
+    problemId: z.string().nullable().optional(),
     assignedToId: z.string().nullable().optional(),
     departmentId: z.string().nullable().optional(),
   })
@@ -102,6 +104,8 @@ export const TicketSchema = registry.register(
       priority: z.string(),
       categoryId: z.string().nullable(),
       category: z.record(z.string(), z.unknown()).nullable().optional(),
+      problemId: z.string().nullable().optional(),
+      problem: z.record(z.string(), z.unknown()).nullable().optional(),
       departmentId: z.string().nullable(),
       createdById: z.string(),
       assignedToId: z.string().nullable(),

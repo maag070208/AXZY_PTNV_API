@@ -10,6 +10,14 @@ export class TicketCategoryService {
     return this.db.ticketCategory.findMany({
       where: includeInactive ? {} : { active: true },
       orderBy: { name: "asc" },
+      // Fallas activas de cada categoría, en el orden del catálogo.
+      include: {
+        problems: {
+          where: { active: true },
+          orderBy: { sortOrder: "asc" },
+          select: { id: true, name: true, sortOrder: true },
+        },
+      },
     });
   }
 

@@ -3,6 +3,7 @@ export interface TicketInput {
   description: string;
   priority?: string;
   categoryId?: string;
+  problemId?: string | null;
   departmentId?: string;
   assignedToId?: string;
 }
@@ -11,6 +12,7 @@ export interface TicketUpdateInput {
   status?: string;
   priority?: string;
   categoryId?: string | null;
+  problemId?: string | null;
   assignedToId?: string;
   departmentId?: string;
   closedBy?: string;

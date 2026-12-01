@@ -80,6 +80,8 @@ export const es = {
     PERMISSION_EXCEPTION_NOT_FOUND: "El usuario no tiene una excepción para \"{{permission}}\"",
     CANNOT_REACTIVATE_SELF: "No puedes reactivarte a ti mismo desde este endpoint",
     CATEGORY_IN_USE: "No se puede eliminar: {{count}} ticket(s) usan esta categoría",
+    INVALID_PROBLEM: "La falla no existe o está inactiva",
+    PROBLEM_CATEGORY_MISMATCH: "La falla no pertenece a la categoría del ticket",
     CATEGORY_NAME_TAKEN: "Ya existe una categoría con ese nombre",
     CATEGORY_NOT_FOUND: "Categoría no encontrada",
     CHANGES_ARRAY_REQUIRED: "changes debe ser un arreglo no vacío",
