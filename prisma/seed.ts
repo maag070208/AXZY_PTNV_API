@@ -51,8 +51,7 @@ const CATEGORY_ENUM_TO_NAME: Record<string, string> = {
 };
 
 const DOCUMENT_TYPES = [
-  "INE (Frente)",
-  "INE (Reverso)",
+  "INE",
   "CURP",
   "Acta de Nacimiento",
   "Comprobante de Domicilio",
@@ -71,6 +70,11 @@ const DOCUMENT_TYPES = [
   "Datos Bancarios (CLABE)",
 ];
 
+// Documentos que el alta exige por omisión. RH puede cambiarlo en el catálogo
+// (`DocumentType.required`); esto solo aplica al CREAR el tipo, nunca al
+// actualizar uno que ya exista.
+const REQUIRED_DOCUMENT_TYPES = new Set(["INE", "Comprobante de Domicilio"]);
+
 // Catálogos de Recursos Humanos: se siembran siempre (upsert por nombre), sin
 // importar si el resto del seed se omite por ya tener datos, para que el
 // catálogo de tipos de documento exista desde el primer arranque.
@@ -87,7 +91,7 @@ async function seedHrCatalogs() {
     await prisma.documentType.upsert({
       where: { name },
       update: {},
-      create: { name, sortOrder },
+      create: { name, sortOrder, required: REQUIRED_DOCUMENT_TYPES.has(name) },
     });
   }
   for (const name of TICKET_CATEGORIES) {
