@@ -9,6 +9,7 @@ import {
   resolveWeekStartWithConfig,
 } from "@core/utils/timezone";
 import { TimeClockReportService } from "@modules/time-clock/services/time-clock-report.service";
+import { comparePayrollOrder } from "./payroll-order";
 import { loadScheduleAssignments, scheduleOn } from "./schedule-assignments";
 import { alignByPerson } from "./shift-alignment";
 import { computeWorkday, dateKeyOf, scheduledStartAt, shiftOf, toUtcDate } from "./workday-rules";
@@ -102,7 +103,7 @@ export class WeeklyAttendanceService {
     ).data.filter((s) => s.linked === true);
     const withSessions = [...new Set(sessions.map((s) => s.employeeId))];
 
-    const people = await this.db.user.findMany({
+    const people = (await this.db.user.findMany({
       where: {
         role: { in: personalRoles() },
         ...(params.departmentId && { departmentId: params.departmentId }),
@@ -114,16 +115,11 @@ export class WeeklyAttendanceService {
         employeeNumber: true,
         jobTitle: true,
         active: true,
-        department: { select: { id: true, name: true } },
+        payrollOrder: true,
+        department: { select: { id: true, name: true, sortOrder: true } },
         timeClockEmployees: { select: { employeeNumber: true } },
       },
-      // Orden de nómina: el que trae el Excel operativo de RH (posición 1..N).
-      // Quien no viene en el archivo (payrollOrder null) va al final, por nombre.
-      orderBy: [
-        { payrollOrder: { sort: "asc", nulls: "last" } },
-        { name: "asc" },
-      ],
-    });
+    })).sort(comparePayrollOrder);
     const userIds = people.map((p) => p.id);
 
     const [assignments, approvals] = await Promise.all([

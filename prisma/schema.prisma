@@ -116,6 +116,8 @@ model Department {
   id        String   @id @default(uuid())
   name      String   @unique
   active    Boolean  @default(true)
+  /// Posición en la lista de firmas/nómina de RH (pre-nómina); null va al final.
+  sortOrder Int?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
