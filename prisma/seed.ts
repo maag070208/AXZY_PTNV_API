@@ -63,17 +63,15 @@ const DOCUMENT_TYPES = [
   "Fotografía",
   "Carta de Recomendación",
   "Solicitud de Empleo",
-  "Acta de Matrimonio",
-  "Cartilla Militar",
   "Antecedentes No Penales",
-  "Licencia de Conducir",
+  "Tarjeta Sanitaria",
   "Datos Bancarios (CLABE)",
 ];
 
 // Documentos que el alta exige por omisión. RH puede cambiarlo en el catálogo
 // (`DocumentType.required`); esto solo aplica al CREAR el tipo, nunca al
 // actualizar uno que ya exista.
-const REQUIRED_DOCUMENT_TYPES = new Set(["INE", "Comprobante de Domicilio"]);
+const REQUIRED_DOCUMENT_TYPES = new Set(["INE", "Comprobante de Domicilio", "Antecedentes No Penales", "Tarjeta Sanitaria"]);
 
 // Catálogos de Recursos Humanos: se siembran siempre (upsert por nombre), sin
 // importar si el resto del seed se omite por ya tener datos, para que el

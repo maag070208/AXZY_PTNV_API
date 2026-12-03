@@ -8,6 +8,12 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum PayrollType {
+  SALARIES
+  WAGE_LIST
+  EXTERNAL
+}
+
 enum DiscountType {
   INFONAVIT
   IMSS
@@ -129,7 +135,8 @@ model Department {
   loans       Loan[]
   costCenters CostCenter[]
 
-  payrollReviews PayrollDepartmentReview[]
+  payrollReviews     PayrollDepartmentReview[]
+  documentTypeScopes DocumentTypeScope[]
 
   @@map("departments")
 }
@@ -140,10 +147,13 @@ model Subarea {
   department   Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
   name         String
   active       Boolean    @default(true)
+  /// Posición dentro de su departamento en la pre-nómina; null va al final.
+  sortOrder    Int?
   createdAt    DateTime   @default(now())
 
-  users User[]
-  loans Loan[]
+  users              User[]
+  loans              Loan[]
+  documentTypeScopes DocumentTypeScope[]
 
   @@unique([departmentId, name])
   @@map("subareas")
@@ -170,6 +180,8 @@ model User {
   employeeNumber         String?                 @unique
   /// Posición en el Excel operativo de nómina (1..N): la pre-nómina respeta este orden.
   payrollOrder           Int?
+  /// Cómo se le paga: sueldos y salarios, lista de raya o externo (fuera de nómina: no sale en la pre-nómina).
+  payrollType            PayrollType             @default(SALARIES)
   company                String?
 
   departmentId String?
@@ -345,8 +357,24 @@ model DocumentType {
   updatedAt DateTime @updatedAt
 
   documents EmployeeDocument[]
+  /// A quién se le pide. Sin renglones = a todos; con renglones = solo a esos departamentos
+  /// (subareaId null = todo el departamento).
+  scopes    DocumentTypeScope[]
 
   @@map("document_types")
+}
+
+model DocumentTypeScope {
+  id             String       @id @default(uuid())
+  documentTypeId String
+  documentType   DocumentType @relation(fields: [documentTypeId], references: [id], onDelete: Cascade)
+  departmentId   String
+  department     Department   @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  subareaId      String?
+  subarea        Subarea?     @relation(fields: [subareaId], references: [id], onDelete: Cascade)
+
+  @@index([documentTypeId])
+  @@map("document_type_scopes")
 }
 
 model EmployeeDiscount {

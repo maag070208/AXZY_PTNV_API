@@ -86,6 +86,25 @@ export const createSchedulesRouter = (controller: ScheduleController): Router =>
     },
   });
 
+  registerPath({
+    method: "post",
+    path: "/schedules/weekly-attendance/excel",
+    tags: ["Schedules"],
+    summary: "Payroll pre-payroll Excel (PRENOMINA sheet, one block per subarea/department)",
+    security: bearer,
+    request: { body: { required: true, content: { "application/json": { schema: WeeklyAttendanceQueryDto } } } },
+    responses: {
+      200: {
+        description: "Excel file",
+        content: {
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
+            schema: { type: "string", format: "binary" },
+          },
+        },
+      },
+    },
+  });
+
   for (const [path, source] of [
     ["/schedules/attendance/time-clock", "clock punches (time_clock.view)"],
     ["/schedules/attendance/access", "access log (access.log)"],
@@ -153,6 +172,11 @@ export const createSchedulesRouter = (controller: ScheduleController): Router =>
   // El detalle de horas extra (persona + día, con pendientes) es solo para
   // ADMIN/GERENTE. RH consume el export, que siempre devuelve solo lo aprobado.
   router.post("/weekly-attendance", requiresPermission("payroll.view"), asyncHandler(controller.weeklyAttendanceReport));
+  router.post(
+    "/weekly-attendance/excel",
+    requiresPermission("payroll.view"),
+    asyncHandler(controller.weeklyAttendanceExcel)
+  );
   // Pre-nómina: revisión por departamento (quién, cuándo, una por una o todas)
   // y cierre/reapertura de la semana (van ANTES de las rutas `/:id`).
   router.get("/payroll/review-state", requiresPermission("payroll.view"), asyncHandler(controller.payrollReviewState));

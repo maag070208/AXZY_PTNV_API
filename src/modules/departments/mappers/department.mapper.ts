@@ -37,5 +37,6 @@ export const subareaToDto = (subarea: Subarea): NonNullable<Department["subareas
   departmentId: subarea.departmentId,
   name: subarea.name,
   active: subarea.active,
+  sortOrder: subarea.sortOrder,
   createdAt: subarea.createdAt.toISOString(),
 });

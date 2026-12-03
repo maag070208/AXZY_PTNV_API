@@ -3,18 +3,21 @@
  *
  * 1. Departamento por `Department.sortOrder` (Recepción, Reservaciones, …);
  *    los que no tienen posición van al final, por nombre.
- * 2. Dentro del departamento, `payrollOrder` (posición en el Excel de nómina
+ * 2. Dentro del departamento, por subárea: `Subarea.sortOrder` (nulos al final),
+ *    luego nombre de la subárea; quien no tiene subárea va al final del departamento.
+ * 3. Dentro de la subárea, `payrollOrder` (posición en el Excel de nómina
  *    que carga la sincronización de empleados) cuando existe.
- * 3. Si no, número de empleado como en la lista: primero los de planta por su
+ * 4. Si no, número de empleado como en la lista: primero los de planta por su
  *    número ("010657" → 657: 2 dígitos de área + 4 de número), luego los
  *    eventuales (número < 100 o formato distinto, p. ej. "0010002"), por número.
- * 4. Empate o sin número: por nombre.
+ * 5. Empate o sin número: por nombre.
  */
 export interface PayrollSortable {
   name: string;
   employeeNumber: string | null;
   payrollOrder: number | null;
   department: { name: string; sortOrder: number | null } | null;
+  subarea?: { name: string; sortOrder: number | null } | null;
 }
 
 /** Número de lista de un número de empleado del reloj; null si no aplica. */
@@ -36,6 +39,13 @@ export const comparePayrollOrder = (a: PayrollSortable, b: PayrollSortable): num
     Number(!a.department) - Number(!b.department) ||
     (a.department?.name ?? "").localeCompare(b.department?.name ?? "", "es");
   if (byDepartment) return byDepartment;
+
+  const bySubarea =
+    // Sin subárea al final del departamento.
+    Number(!a.subarea) - Number(!b.subarea) ||
+    nullsLast(a.subarea?.sortOrder ?? null, b.subarea?.sortOrder ?? null) ||
+    (a.subarea?.name ?? "").localeCompare(b.subarea?.name ?? "", "es");
+  if (bySubarea) return bySubarea;
 
   const byPayroll = nullsLast(a.payrollOrder, b.payrollOrder);
   if (byPayroll) return byPayroll;

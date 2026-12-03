@@ -110,6 +110,8 @@ export const es = {
     DOCUMENT_NOT_FOUND: "Documento no encontrado",
     DOCUMENT_TYPE_IN_USE: "No se puede eliminar: tiene {{count}} documento(s) subido(s) con este tipo",
     DOCUMENT_TYPE_NAME_TAKEN: "Ya existe un tipo de documento con ese nombre",
+    DOCUMENT_SCOPE_SUBAREA_MISMATCH: "La sub área no pertenece al departamento",
+    DOCUMENT_SCOPE_DEPARTMENT_NOT_FOUND: "Departamento no encontrado",
     DOCUMENT_TYPE_NOT_FOUND: "Tipo de documento no encontrado",
     DUPLICATE_ACCESS_EVENT: "Ya se registró un evento {{type}} hace menos de {{seconds}}s",
     DUPLICATE_NAME: "Nombre duplicado",

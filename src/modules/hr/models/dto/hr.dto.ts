@@ -3,6 +3,8 @@ import { paginatedTableResponseSchema } from "@core/swagger/table.dto";
 
 // El rol es dinámico (tabla `roles`): el servicio valida que exista y esté activo.
 const RoleSchema = z.string().min(1).max(50);
+/** Tipo de nómina: sueldos y salarios, lista de raya o externo (fuera de la pre-nómina). */
+const PayrollTypeSchema = z.enum(["SALARIES", "WAGE_LIST", "EXTERNAL"]);
 const DiscountTypeSchema = z.enum(["INFONAVIT", "IMSS", "CHILD_SUPPORT"]);
 
 export const GenderSchema = z
@@ -13,6 +15,11 @@ export const BloodTypeSchema = z
   .object({ id: z.string(), name: z.string(), active: z.boolean() })
   .openapi("BloodType");
 
+export const DocumentTypeScopeInputDto = z.object({
+  departmentId: z.string().min(1),
+  subareaId: z.string().min(1).nullish(),
+});
+
 export const DocumentTypeSchema = z
   .object({
     id: z.string(),
@@ -21,6 +28,17 @@ export const DocumentTypeSchema = z
     required: z.boolean(),
     sortOrder: z.number(),
     createdAt: z.string(),
+    scopes: z
+      .array(
+        z.object({
+          id: z.string(),
+          departmentId: z.string(),
+          departmentName: z.string(),
+          subareaId: z.string().nullable(),
+          subareaName: z.string().nullable(),
+        })
+      )
+      .optional(),
   })
   .openapi("DocumentType");
 
@@ -45,7 +63,12 @@ export const BloodTypeUpdateDto = z
 export type BloodTypeUpdateInput = z.infer<typeof BloodTypeUpdateDto>;
 
 export const DocumentTypeCreateDto = z
-  .object({ name: z.string().min(1), sortOrder: z.number().optional(), required: z.boolean().optional() })
+  .object({
+    name: z.string().min(1),
+    sortOrder: z.number().optional(),
+    required: z.boolean().optional(),
+    scopes: z.array(DocumentTypeScopeInputDto).optional(),
+  })
   .openapi("DocumentTypeCreateInput");
 export type DocumentTypeCreateInput = z.infer<typeof DocumentTypeCreateDto>;
 
@@ -55,6 +78,7 @@ export const DocumentTypeUpdateDto = z
     active: z.boolean().optional(),
     sortOrder: z.number().optional(),
     required: z.boolean().optional(),
+    scopes: z.array(DocumentTypeScopeInputDto).optional(),
   })
   .openapi("DocumentTypeUpdateInput");
 export type DocumentTypeUpdateInput = z.infer<typeof DocumentTypeUpdateDto>;
@@ -107,6 +131,7 @@ export const PersonalProfileSchema = z
     company: z.string().nullish(),
     department: z.object({ id: z.string(), name: z.string() }).nullish(),
     subarea: z.object({ id: z.string(), name: z.string() }).nullish(),
+    payrollType: PayrollTypeSchema,
 
     middleName: z.string().nullish(),
     paternalSurname: z.string().nullish(),
@@ -235,6 +260,7 @@ export const PersonalProfileUpdateDto = z
     // mandarla la limpia.
     departmentId: z.string().nullable().optional(),
     subareaId: z.string().nullable().optional(),
+    payrollType: PayrollTypeSchema.optional(),
 
     emergencyContactName: z.string().nullable().optional(),
     emergencyContactPhone: z

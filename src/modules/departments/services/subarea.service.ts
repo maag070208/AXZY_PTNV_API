@@ -41,6 +41,7 @@ export class SubareaService {
       {
         name: "name",
         departmentId: (direction) => ({ department: { name: direction } }),
+        sortOrder: "sortOrder",
         createdAt: "createdAt",
       },
       [{ name: "asc" }]
@@ -75,7 +76,7 @@ export class SubareaService {
     if (existing) throw new HttpError(409, "SUBAREA_TAKEN");
 
     return this.db.subarea.create({
-      data: { departmentId: data.departmentId, name: data.name },
+      data: { departmentId: data.departmentId, name: data.name, sortOrder: data.sortOrder ?? null },
       include: { department: departmentRef },
     });
   }

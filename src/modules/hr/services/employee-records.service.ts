@@ -6,6 +6,7 @@ import { systemLanguage, t, type Language } from "@core/i18n";
 import { broadcastToUser } from "@core/services/ably";
 import { enqueueEmail } from "@core/services/email-queue";
 import type { NotificationPort } from "@modules/notifications";
+import { documentTypeAppliesTo } from "./document-type-scope";
 
 /** Roles con expediente de personal (los que RH da de alta). */
 const personalRoles = (): string[] => staffRoleKeys();
@@ -40,6 +41,7 @@ const personSelect = {
   jobTitle: true,
   email: true,
   department: { select: { id: true, name: true } },
+  subareaId: true,
   documents: { select: { documentTypeId: true } },
   ...Object.fromEntries(PROFILE_FIELDS.map((f) => [f, true])),
 } satisfies Prisma.UserSelect;
@@ -87,7 +89,11 @@ export class EmployeeRecordsService {
 
   async gaps(where: Prisma.UserWhereInput = {}): Promise<{ summary: RecordsSummary; rows: EmployeeRecordGaps[] }> {
     const [types, people] = await Promise.all([
-      this.db.documentType.findMany({ where: { active: true }, orderBy: [{ sortOrder: "asc" }, { name: "asc" }] }),
+      this.db.documentType.findMany({
+        where: { active: true },
+        orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
+        include: { scopes: { select: { departmentId: true, subareaId: true } } },
+      }),
       this.db.user.findMany({
         where: { role: { in: personalRoles() }, active: true, ...where },
         select: personSelect,
@@ -97,9 +103,12 @@ export class EmployeeRecordsService {
 
     const rows = people.map((p): EmployeeRecordGaps => {
       const delivered = new Set(p.documents.map((d) => d.documentTypeId));
-      const missing = types.filter((type) => !delivered.has(type.id));
+      // Solo los tipos que aplican al departamento / sub área del empleado.
+      const person = { departmentId: p.department?.id ?? null, subareaId: p.subareaId };
+      const applicable = types.filter((type) => documentTypeAppliesTo(type.scopes, person));
+      const missing = applicable.filter((type) => !delivered.has(type.id));
       const withStatus = (required: boolean) =>
-        types.filter((type) => type.required === required).map(({ id, name }) => ({ id, name, delivered: delivered.has(id) }));
+        applicable.filter((type) => type.required === required).map(({ id, name }) => ({ id, name, delivered: delivered.has(id) }));
       const empty = PROFILE_FIELDS.filter((f) => isEmpty((p as Record<string, unknown>)[f]));
       return {
         userId: p.id,

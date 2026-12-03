@@ -107,6 +107,8 @@ export class WeeklyAttendanceService {
       where: {
         role: { in: personalRoles() },
         ...(params.departmentId && { departmentId: params.departmentId }),
+        // Externos (fuera de nómina) no entran a la pre-nómina.
+        payrollType: { not: "EXTERNAL" },
         OR: [{ active: true }, { id: { in: withSessions } }],
       },
       select: {
@@ -116,7 +118,9 @@ export class WeeklyAttendanceService {
         jobTitle: true,
         active: true,
         payrollOrder: true,
+        payrollType: true,
         department: { select: { id: true, name: true, sortOrder: true } },
+        subarea: { select: { id: true, name: true, sortOrder: true } },
         timeClockEmployees: { select: { employeeNumber: true } },
       },
     })).sort(comparePayrollOrder);
@@ -219,6 +223,9 @@ export class WeeklyAttendanceService {
         jobTitle: person.jobTitle,
         departmentId: person.department?.id ?? null,
         departmentName: person.department?.name ?? null,
+        subareaId: person.subarea?.id ?? null,
+        subareaName: person.subarea?.name ?? null,
+        payrollType: person.payrollType,
         active: person.active,
         linked,
         scheduleName,

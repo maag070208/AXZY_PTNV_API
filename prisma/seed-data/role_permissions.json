@@ -1583,5 +1583,10 @@
     "role": "ADMIN",
     "permission": "hotel_linen.carry",
     "scope": "ALL"
+  },
+  {
+    "role": "HUMAN_RESOURCES",
+    "permission": "departments.manage",
+    "scope": "ALL"
   }
 ]

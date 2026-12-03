@@ -112,6 +112,8 @@ export const en: Messages = {
     DOCUMENT_NOT_FOUND: "Document not found",
     DOCUMENT_TYPE_IN_USE: "Cannot delete: {{count}} document(s) were uploaded with this type",
     DOCUMENT_TYPE_NAME_TAKEN: "A document type with that name already exists",
+    DOCUMENT_SCOPE_SUBAREA_MISMATCH: "The sub-area does not belong to the department",
+    DOCUMENT_SCOPE_DEPARTMENT_NOT_FOUND: "Department not found",
     DOCUMENT_TYPE_NOT_FOUND: "Document type not found",
     DUPLICATE_ACCESS_EVENT: "An {{type}} event was already recorded less than {{seconds}}s ago",
     DUPLICATE_NAME: "Duplicate name",

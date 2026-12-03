@@ -253,6 +253,7 @@ export class EmployeeProfileService {
         jobTitle: data.jobTitle,
         departmentId,
         subareaId,
+        ...(data.payrollType !== undefined ? { payrollType: data.payrollType } : {}),
         genderId: data.genderId,
         bloodTypeId: data.bloodTypeId,
         medicalConditions: data.medicalConditions,

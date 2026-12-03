@@ -348,9 +348,9 @@ export const createPersonalRouter = (controller: PersonalController): Router => 
 
   // Catálogos primero: deben registrarse antes de "/:id" para no colisionar.
   router.get("/catalogs/document-types", requiresPermission("hr.records"), asyncHandler(controller.listDocumentTypes));
-  router.post("/catalogs/document-types", requiresPermission("catalogs.manage"), asyncHandler(controller.createDocumentType));
-  router.patch("/catalogs/document-types/:id", requiresPermission("catalogs.manage"), asyncHandler(controller.updateDocumentType));
-  router.delete("/catalogs/document-types/:id", requiresPermission("catalogs.manage"), asyncHandler(controller.removeDocumentType));
+  router.post("/catalogs/document-types", requiresPermission("hr.records"), asyncHandler(controller.createDocumentType));
+  router.patch("/catalogs/document-types/:id", requiresPermission("hr.records"), asyncHandler(controller.updateDocumentType));
+  router.delete("/catalogs/document-types/:id", requiresPermission("hr.records"), asyncHandler(controller.removeDocumentType));
   router.get("/catalogs/genders", requiresPermission("hr.records"), asyncHandler(controller.listGenders));
   router.post("/catalogs/genders", requiresPermission("catalogs.manage"), asyncHandler(controller.createGender));
   router.patch("/catalogs/genders/:id", requiresPermission("catalogs.manage"), asyncHandler(controller.updateGender));
@@ -370,6 +370,7 @@ export const createPersonalRouter = (controller: PersonalController): Router => 
   router.get("/disciplinary-reports/:id", requiresPermission("hr.disciplinary_reports"), asyncHandler(controller.disciplinaryReportsGetOne));
   router.delete("/disciplinary-reports/:id", requiresPermission("hr.disciplinary_reports"), asyncHandler(controller.disciplinaryReportsRemove));
 
+  router.get("/:id/document-types", requiresPermission("hr.records"), asyncHandler(controller.listEmployeeDocumentTypes));
   router.get("/:id/overview", requiresPermission("hr.records"), asyncHandler(controller.overview));
   router.get("/:id", requiresPermission("hr.records"), asyncHandler(controller.getOne));
   router.patch("/:id/profile", requiresPermission("hr.records"), asyncHandler(controller.updateProfile));

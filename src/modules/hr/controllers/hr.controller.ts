@@ -124,6 +124,10 @@ export class PersonalController {
     res.json(data);
   };
 
+  listEmployeeDocumentTypes = async (req: Request, res: Response) => {
+    res.json(await this.documentTypes.listForUser(req.params.id));
+  };
+
   createDocumentType = async (req: Request, res: Response) => {
     const input = DocumentTypeCreateDto.parse(req.body);
     const data = await this.documentTypes.create(input);

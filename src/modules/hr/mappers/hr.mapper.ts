@@ -27,6 +27,7 @@ export const personalProfileToDto = (entity: PersonalProfileEntity): PersonalPro
   company: entity.company,
   department: entity.department,
   subarea: entity.subarea,
+  payrollType: entity.payrollType,
 
   middleName: entity.middleName,
   paternalSurname: entity.paternalSurname,

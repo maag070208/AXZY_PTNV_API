@@ -7,6 +7,7 @@ export const SubareaSchema = z
     departmentId: z.string(),
     name: z.string(),
     active: z.boolean(),
+    sortOrder: z.number().int().nullable().optional(),
     createdAt: z.string(),
     department: z.object({ id: z.string(), name: z.string() }).optional(),
   })
@@ -74,7 +75,11 @@ export const DepartmentUpdateDto = z
 export type DepartmentUpdateInput = z.infer<typeof DepartmentUpdateDto>;
 
 export const SubareaCreateDto = z
-  .object({ departmentId: z.string(), name: z.string().min(1).max(80) })
+  .object({
+    departmentId: z.string(),
+    name: z.string().min(1).max(80),
+    sortOrder: z.number().int().min(0).nullish(),
+  })
   .openapi("SubareaCreateInput");
 
 export type SubareaCreateInput = z.infer<typeof SubareaCreateDto>;
@@ -83,6 +88,7 @@ export const SubareaUpdateDto = z
   .object({
     name: z.string().min(1).max(80).optional(),
     active: z.boolean().optional(),
+    sortOrder: z.number().int().min(0).nullish(),
   })
   .openapi("SubareaUpdateInput");
 

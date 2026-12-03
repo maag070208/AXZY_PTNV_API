@@ -147,6 +147,9 @@ export interface WeeklyAttendanceRow {
   jobTitle: string | null;
   departmentId: string | null;
   departmentName: string | null;
+  subareaId: string | null;
+  subareaName: string | null;
+  payrollType: "SALARIES" | "WAGE_LIST" | "EXTERNAL";
   active: boolean;
   linked: boolean;
   scheduleName: string | null;
