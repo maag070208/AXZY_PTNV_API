@@ -88,6 +88,16 @@ export const createSchedulesRouter = (controller: ScheduleController): Router =>
 
   registerPath({
     method: "post",
+    path: "/schedules/weekly-attendance/pre-payroll",
+    tags: ["Schedules"],
+    summary: "Pre-payroll as JSON (period, days, groups with rows and keys, totals) used by the PDF",
+    security: bearer,
+    request: { body: { required: true, content: { "application/json": { schema: WeeklyAttendanceQueryDto } } } },
+    responses: { 200: { description: "Pre-payroll" } },
+  });
+
+  registerPath({
+    method: "post",
     path: "/schedules/weekly-attendance/excel",
     tags: ["Schedules"],
     summary: "Payroll pre-payroll Excel (PRENOMINA sheet, one block per subarea/department)",
@@ -176,6 +186,11 @@ export const createSchedulesRouter = (controller: ScheduleController): Router =>
     "/weekly-attendance/excel",
     requiresPermission("payroll.view"),
     asyncHandler(controller.weeklyAttendanceExcel)
+  );
+  router.post(
+    "/weekly-attendance/pre-payroll",
+    requiresPermission("payroll.view"),
+    asyncHandler(controller.weeklyAttendancePrePayroll)
   );
   // Pre-nómina: revisión por departamento (quién, cuándo, una por una o todas)
   // y cierre/reapertura de la semana (van ANTES de las rutas `/:id`).

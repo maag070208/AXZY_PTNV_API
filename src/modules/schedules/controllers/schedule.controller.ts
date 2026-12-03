@@ -3,6 +3,7 @@ import { parseTableParams, paginatedTable } from "@core/utils/table";
 import { ScheduleService } from "../services/schedule.service";
 import type { WeeklyAttendanceService } from "../services/weekly-attendance.service";
 import { buildPayrollWorkbook } from "../services/payroll-excel";
+import { buildPrePayroll } from "../services/pre-payroll";
 import type { PeopleAttendanceService } from "../services/people-attendance.service";
 import type { ScheduleRosterService } from "../services/schedule-roster.service";
 import type { PayrollReviewService } from "../services/payroll-review.service";
@@ -55,6 +56,12 @@ export class ScheduleController {
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Disposition", `attachment; filename="PRENOMINA_${period}.xlsx"`);
     res.send(buffer);
+  };
+
+  /** Pre-nómina en JSON (mismas reglas que el Excel) para el PDF de la web. */
+  weeklyAttendancePrePayroll = async (req: Request, res: Response): Promise<void> => {
+    const report = await this.weeklyAttendance.report(WeeklyAttendanceQueryDto.parse(req.body));
+    res.json(buildPrePayroll(report));
   };
 
   payrollReviewState = async (req: Request, res: Response): Promise<void> => {
