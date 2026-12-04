@@ -18,7 +18,7 @@ const STATUS_KEY: Partial<Record<WeeklyAttendanceDayStatus, string>> = {
 /** Claves que cuentan como día trabajado. */
 const WORKED_KEYS = new Set(["X", "DT", "FT"]);
 
-const MONTHS = [
+export const MONTHS = [
   "ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO",
   "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE",
 ];

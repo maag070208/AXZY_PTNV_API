@@ -52,7 +52,7 @@ export class ScheduleController {
   /** Excel de la pre-nómina (formato que RH manda a México). */
   weeklyAttendanceExcel = async (req: Request, res: Response): Promise<void> => {
     const report = await this.weeklyAttendance.report(WeeklyAttendanceQueryDto.parse(req.body));
-    const { buffer, period } = buildPayrollWorkbook(report);
+    const { buffer, period } = await buildPayrollWorkbook(report);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Disposition", `attachment; filename="PRENOMINA_${period}.xlsx"`);
     res.send(buffer);
