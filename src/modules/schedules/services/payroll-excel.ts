@@ -17,7 +17,6 @@ const C = {
   navy: "0D4A63",
   sky: "5BB8E0",
   skyText: "BFDBFE",
-  periodText: "E2E8F0",
   kpiBg: "EEF2F7",
   muted: "64748B",
   faint: "94A3B8",
@@ -116,6 +115,21 @@ export const buildPayrollWorkbook = async (
     { width: 12 },
   ];
 
+  /**
+   * `mergeCells` hace que las celdas combinadas compartan el MISMO objeto de estilo
+   * que la primera; si después se le pone borde a una, se lo pone a todas (rayas
+   * dentro del rango). Aquí cada celda queda con su propia copia.
+   */
+  const merge = (r1: number, c1: number, r2: number, c2: number) => {
+    ws.mergeCells(r1, c1, r2, c2);
+    for (let r = r1; r <= r2; r++) {
+      for (let c = c1; c <= c2; c++) {
+        const cell = ws.getCell(r, c);
+        cell.style = { ...cell.style };
+      }
+    }
+  };
+
   const paintRow = (r: number, style: Partial<ExcelJS.Style>) => {
     for (let c = 1; c <= LAST_COL; c++) Object.assign(ws.getCell(r, c), style);
   };
@@ -134,23 +148,18 @@ export const buildPayrollWorkbook = async (
   brand.font = font(C.skyText, 8, true);
   brand.alignment = { vertical: "bottom" };
 
-  ws.mergeCells("C2:G2");
+  merge(2, 3, 2, 7);
   const title = ws.getCell("C2");
   title.value = `Prenómina semanal · Periodo No. ${period}`;
   title.font = font(C.white, 16, true);
   title.alignment = { vertical: "middle" };
 
-  ws.mergeCells("H2:K2");
+  merge(2, 8, 2, 11);
   const crossYear = dateParts(range.from).y !== dateParts(range.to).y;
   const periodCell = ws.getCell("H2");
-  periodCell.value = {
-    richText: [
-      { text: "Del ", font: font(C.periodText, 9) },
-      { text: lowerDate(range.from, crossYear), font: font(C.white, 9, true) },
-      { text: " al ", font: font(C.periodText, 9) },
-      { text: lowerDate(range.to, true), font: font(C.white, 9, true) },
-    ],
-  };
+  // Texto plano: los visores que no leen texto enriquecido lo pintaban oscuro sobre la franja.
+  periodCell.value = `Del ${lowerDate(range.from, crossYear)} al ${lowerDate(range.to, true)}`;
+  periodCell.font = font(C.white, 9, true);
   periodCell.alignment = { horizontal: "right", vertical: "middle", indent: 1 };
 
   const logoId = workbook.addImage({ base64: ISOTIPO_PUERTO_NUEVO_PNG_BASE64, extension: "png" });
@@ -169,8 +178,8 @@ export const buildPayrollWorkbook = async (
     const gr = ws.getRow(row);
     gr.height = 22;
     paintRow(row, { fill: fill(C.groupBg), border: { top: edge(C.white, "medium") } });
-    ws.mergeCells(row, 1, row, 9);
-    ws.mergeCells(row, 10, row, LAST_COL);
+    merge(row, 1, row, 9);
+    merge(row, 10, row, LAST_COL);
     const name = ws.getCell(row, 1);
     name.value = g.subarea ?? g.department;
     name.font = font(C.navy, 10, true);
@@ -271,12 +280,15 @@ export const buildPayrollWorkbook = async (
   for (const k of kpis) {
     const [a, b] = k.cols;
     for (const r of [6, 7]) {
+      if (b > a) merge(r, a, r, b);
       for (let c = a; c <= b; c++) {
         const cell = ws.getCell(r, c);
         cell.fill = fill(C.kpiBg);
-        cell.border = { left: c === a ? edge(C.white, "thick") : {}, right: c === b ? edge(C.white, "thick") : {} };
+        cell.border = {
+          ...(c === a ? { left: edge(C.white, "thick") } : {}),
+          ...(c === b ? { right: edge(C.white, "thick") } : {}),
+        };
       }
-      if (b > a) ws.mergeCells(r, a, r, b);
     }
     const label = ws.getCell(6, a);
     label.value = k.label;
@@ -365,7 +377,7 @@ export const buildPayrollWorkbook = async (
   ];
   summary.forEach(([label, value, total], i) => {
     const r = top + 1 + i;
-    ws.mergeCells(r, 7, r, 10);
+    merge(r, 7, r, 10);
     const l = ws.getCell(r, 7);
     l.value = label;
     l.font = total ? font(C.navy, 10, true) : font(C.ink, 9);
@@ -392,7 +404,7 @@ export const buildPayrollWorkbook = async (
     [9, 11, "Autorizó · Dirección"],
   ];
   for (const [a, b, label] of signatures) {
-    ws.mergeCells(signRow, a, signRow, b);
+    merge(signRow, a, signRow, b);
     const cell = ws.getCell(signRow, a);
     cell.value = label;
     cell.font = font(C.muted, 8);
