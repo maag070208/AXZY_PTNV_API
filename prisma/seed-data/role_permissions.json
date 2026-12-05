@@ -1588,5 +1588,25 @@
     "role": "HUMAN_RESOURCES",
     "permission": "departments.manage",
     "scope": "ALL"
+  },
+  {
+    "role": "ADMIN",
+    "permission": "reception.view",
+    "scope": "ALL"
+  },
+  {
+    "role": "ADMIN",
+    "permission": "reception.manage",
+    "scope": "ALL"
+  },
+  {
+    "role": "MANAGER",
+    "permission": "reception.view",
+    "scope": "ALL"
+  },
+  {
+    "role": "MANAGER",
+    "permission": "reception.manage",
+    "scope": "ALL"
   }
 ]

@@ -1,0 +1,272 @@
+import { Router } from "express";
+import { authenticate, requiresPermission } from "@core/middlewares/auth.middleware";
+import { asyncHandler } from "@core/utils/asyncHandler";
+import { registerPath } from "@core/swagger/registry";
+import {
+  AvailableRoomSchema,
+  ReceptionDashboardSchema,
+  ReservationCancelDto,
+  ReservationCheckInDto,
+  ReservationCreateDto,
+  ReservationDetailSchema,
+  ReservationTableResponseSchema,
+  ReservationUpdateDto,
+  RoomTypeOptionSchema,
+  ReservedTableQuerySchema,
+} from "../models/dto/reception.dto";
+import type { ReceptionController } from "../controllers/reception.controller";
+
+const bearer = [{ bearerAuth: [] }];
+const idParam = { in: "path" as const, name: "id", required: true, schema: { type: "string" as const } };
+
+export const createReceptionRouter = (controller: ReceptionController): Router => {
+  const router = Router();
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/table",
+    tags: ["Reception"],
+    summary: "Server-side table of reservations",
+    description:
+      "Filters: `folio` (text), `guest` (name/phone/email), `status` (catalog), " +
+      "`arrivalDate` and `departureDate` (day ranges), `room` (room number). " +
+      "Sort by folio, guest, arrival, departure, status or createdAt.",
+    security: bearer,
+    request: {
+      body: { required: true, content: { "application/json": { schema: ReservedTableQuerySchema } } },
+    },
+    responses: {
+      200: {
+        description: "Reservations page",
+        content: { "application/json": { schema: ReservationTableResponseSchema } },
+      },
+      400: { description: "Invalid filter (INVALID_FILTER / INVALID_RANGE)" },
+    },
+  });
+
+  registerPath({
+    method: "get",
+    path: "/reception/reservations/{id}",
+    tags: ["Reception"],
+    summary: "Reservation detail with room and room type",
+    security: bearer,
+    parameters: [idParam],
+    responses: {
+      200: {
+        description: "Reservation",
+        content: { "application/json": { schema: ReservationDetailSchema } },
+      },
+      404: { description: "Reservation not found" },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations",
+    tags: ["Reception"],
+    summary: "Create a reservation",
+    description:
+      "The API assigns the `PN-00001` folio from `document_sequences` and computes " +
+      "`totalAmount` = nights × nightlyRate. Status starts as CONFIRMED.",
+    security: bearer,
+    request: {
+      body: { required: true, content: { "application/json": { schema: ReservationCreateDto } } },
+    },
+    responses: {
+      201: {
+        description: "Reservation created",
+        content: { "application/json": { schema: ReservationDetailSchema } },
+      },
+      400: { description: "Invalid body" },
+      404: { description: "Room type not found" },
+      422: { description: "Invalid dates or guest count" },
+    },
+  });
+
+  registerPath({
+    method: "patch",
+    path: "/reception/reservations/{id}",
+    tags: ["Reception"],
+    summary: "Edit a reservation before check-in",
+    security: bearer,
+    parameters: [idParam],
+    request: {
+      body: { required: true, content: { "application/json": { schema: ReservationUpdateDto } } },
+    },
+    responses: {
+      200: {
+        description: "Reservation updated",
+        content: { "application/json": { schema: ReservationDetailSchema } },
+      },
+      404: { description: "Reservation not found" },
+      409: { description: "RESERVATION_LOCKED (already checked in or closed)" },
+      422: { description: "Invalid dates or guest count" },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/check-in",
+    tags: ["Reception"],
+    summary: "Check in a reservation and assign its room",
+    security: bearer,
+    parameters: [idParam],
+    request: {
+      body: { required: true, content: { "application/json": { schema: ReservationCheckInDto } } },
+    },
+    responses: {
+      200: {
+        description: "Reservation checked in; room set to OCCUPIED",
+        content: { "application/json": { schema: ReservationDetailSchema } },
+      },
+      404: { description: "Reservation or room not found" },
+      409: {
+        description:
+          "RESERVATION_LOCKED | ROOM_TAKEN (overlapping active reservation) | ROOM_NOT_AVAILABLE",
+      },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/check-out",
+    tags: ["Reception"],
+    summary: "Check out a checked-in reservation (room set to CLEANING)",
+    security: bearer,
+    parameters: [idParam],
+    responses: {
+      200: {
+        description: "Reservation checked out",
+        content: { "application/json": { schema: ReservationDetailSchema } },
+      },
+      404: { description: "Reservation not found" },
+      409: { description: "RESERVATION_LOCKED (not CHECKED_IN)" },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/cancel",
+    tags: ["Reception"],
+    summary: "Cancel a PENDING or CONFIRMED reservation (kept as CANCELLED)",
+    security: bearer,
+    parameters: [idParam],
+    request: {
+      body: { required: false, content: { "application/json": { schema: ReservationCancelDto } } },
+    },
+    responses: {
+      200: {
+        description: "Reservation cancelled",
+        content: { "application/json": { schema: ReservationDetailSchema } },
+      },
+      404: { description: "Reservation not found" },
+      409: { description: "RESERVATION_LOCKED" },
+    },
+  });
+
+  registerPath({
+    method: "get",
+    path: "/reception/dashboard",
+    tags: ["Reception"],
+    summary: "Reception dashboard for a day (defaults to today in the system time zone)",
+    security: bearer,
+    parameters: [
+      { in: "query", name: "date", required: false, schema: { type: "string", example: "2026-12-05" } },
+    ],
+    responses: {
+      200: {
+        description: "Arrivals, departures, in-house guests and room occupancy",
+        content: { "application/json": { schema: ReceptionDashboardSchema } },
+      },
+      400: { description: "Invalid date" },
+    },
+  });
+
+  registerPath({
+    method: "get",
+    path: "/reception/room-types",
+    tags: ["Reception"],
+    summary: "Active room types for the reservation form",
+    security: bearer,
+    responses: {
+      200: {
+        description: "Room types",
+        content: { "application/json": { schema: RoomTypeOptionSchema.array() } },
+      },
+    },
+  });
+
+  registerPath({
+    method: "get",
+    path: "/reception/rooms/available",
+    tags: ["Reception"],
+    summary: "AVAILABLE rooms without an active reservation overlapping [from, to)",
+    security: bearer,
+    parameters: [
+      { in: "query", name: "from", required: false, schema: { type: "string", example: "2026-12-05" } },
+      { in: "query", name: "to", required: false, schema: { type: "string", example: "2026-12-07" } },
+    ],
+    responses: {
+      200: {
+        description: "Available rooms",
+        content: { "application/json": { schema: AvailableRoomSchema.array() } },
+      },
+      400: { description: "Invalid date or range" },
+    },
+  });
+
+  router.use(authenticate);
+
+  router.get(
+    "/room-types",
+    requiresPermission("reception.view"),
+    asyncHandler(controller.roomTypes)
+  );
+  router.post(
+    "/reservations/table",
+    requiresPermission("reception.view"),
+    asyncHandler(controller.table)
+  );
+  router.get(
+    "/reservations/:id",
+    requiresPermission("reception.view"),
+    asyncHandler(controller.get)
+  );
+  router.post(
+    "/reservations",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.create)
+  );
+  router.patch(
+    "/reservations/:id",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.update)
+  );
+  router.post(
+    "/reservations/:id/check-in",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.checkIn)
+  );
+  router.post(
+    "/reservations/:id/check-out",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.checkOut)
+  );
+  router.post(
+    "/reservations/:id/cancel",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.cancel)
+  );
+  router.get(
+    "/dashboard",
+    requiresPermission("reception.view"),
+    asyncHandler(controller.dashboard)
+  );
+  router.get(
+    "/rooms/available",
+    requiresPermission("reception.view"),
+    asyncHandler(controller.availableRooms)
+  );
+
+  return router;
+};

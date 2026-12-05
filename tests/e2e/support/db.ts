@@ -203,6 +203,42 @@ export const clearKitchenE2E = async (): Promise<{ items: number }> => {
  * Los datos reales del cliente quedan intactos porque el alcance sale del
  * prefijo `E2E` en el tipo de dispositivo.
  */
+/**
+ * Recepción: reservas y las habitaciones/catálogos que siembra la suite de
+ * navegador para el check-in (zona → edificio → tipo → habitación). Todo lleva
+ * el prefijo `E2E`; la reserva lo lleva en el huésped, en las notas y en la
+ * habitación asignada.
+ */
+export const clearReceptionE2E = async (): Promise<number> => {
+  const reservations = await db.reservation.deleteMany({
+    where: {
+      OR: [
+        { guestName: { startsWith: E2E_PREFIX } },
+        { notes: { startsWith: E2E_PREFIX } },
+        { room: { is: { number: { startsWith: E2E_PREFIX } } } },
+      ],
+    },
+  });
+
+  const rooms = await db.hotelRoom.findMany({
+    where: { number: { startsWith: E2E_PREFIX } },
+    select: { id: true },
+  });
+  const roomIds = rooms.map((room) => room.id);
+  if (roomIds.length > 0) {
+    await db.hotelRoomStatusChange.deleteMany({ where: { roomId: { in: roomIds } } });
+    await db.hotelRoom.deleteMany({ where: { id: { in: roomIds } } });
+  }
+
+  // La zona hija antes que la raíz: el árbol de zonas no cascadea.
+  await db.hotelRoomType.deleteMany({ where: { name: { startsWith: E2E_PREFIX } } });
+  await db.hotelZone.deleteMany({ where: { name: { startsWith: E2E_PREFIX }, parentId: { not: null } } });
+  await db.hotelZone.deleteMany({ where: { name: { startsWith: E2E_PREFIX } } });
+  await db.hotelKit.deleteMany({ where: { name: { startsWith: E2E_PREFIX } } });
+
+  return reservations.count;
+};
+
 export const clearDataE2E = async (): Promise<{
   types: number;
   devices: number;
@@ -212,6 +248,7 @@ export const clearDataE2E = async (): Promise<{
 }> => {
   await clearAccessE2E();
   await clearKitchenE2E();
+  await clearReceptionE2E();
   // Los tickets van antes del early-return de inventario: una corrida de la
   // suite de tickets no crea tipos de dispositivo, así que si se limpiaran
   // después, nunca correrían.

@@ -372,6 +372,16 @@ export const es = {
     HOTEL_PO_HOLD_RESOLVED: "El apartado ya fue resuelto",
     HOTEL_PURCHASE_REQUEST_NOT_FOUND: "Solicitud de reposición no encontrada",
     HOTEL_PURCHASE_REQUEST_INVALID_STATE: "La solicitud de reposición no está abierta",
+    RESERVATION_NOT_FOUND: "Reserva no encontrada",
+    RESERVATION_LOCKED: "La reserva ya no se puede editar, cancelar ni hacer check-in",
+    RESERVATION_DATES_INVALID:
+      "La salida debe ser posterior a la llegada y la estancia no puede pasar de 60 noches",
+    RESERVATION_GUESTS_INVALID:
+      "Debe haber al menos un adulto y los huéspedes no pueden superar la capacidad del tipo de habitación",
+    RESERVATION_ROOM_TYPE_NOT_FOUND: "Tipo de habitación no encontrado o inactivo",
+    ROOM_NOT_FOUND: "Habitación no encontrada",
+    ROOM_TAKEN: "La habitación ya tiene otra reserva activa en esas fechas",
+    ROOM_NOT_AVAILABLE: "La habitación no está disponible",
     INVALID_PASSWORD: "Contraseña actual incorrecta",
     PASSWORD_UNCHANGED: "La contraseña nueva debe ser distinta de la actual",
     INVALID_CREDENTIALS: "Credenciales inválidas",

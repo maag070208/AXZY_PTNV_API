@@ -1295,5 +1295,27 @@
     ],
     "sensitive": false,
     "sortOrder": 1042
+  },
+  {
+    "key": "reception.view",
+    "module": "Recepción",
+    "name": "Ver recepción",
+    "description": "Tablero de recepción, reservas y habitaciones disponibles",
+    "scopes": [
+      "ALL"
+    ],
+    "sensitive": false,
+    "sortOrder": 1043
+  },
+  {
+    "key": "reception.manage",
+    "module": "Recepción",
+    "name": "Operar recepción",
+    "description": "Crear, editar, cancelar reservas y hacer check-in/check-out",
+    "scopes": [
+      "ALL"
+    ],
+    "sensitive": false,
+    "sortOrder": 1044
   }
 ]

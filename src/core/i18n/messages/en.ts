@@ -374,6 +374,16 @@ export const en: Messages = {
     HOTEL_PO_HOLD_RESOLVED: "The held item was already resolved",
     HOTEL_PURCHASE_REQUEST_NOT_FOUND: "Replenishment request not found",
     HOTEL_PURCHASE_REQUEST_INVALID_STATE: "The replenishment request is not open",
+    RESERVATION_NOT_FOUND: "Reservation not found",
+    RESERVATION_LOCKED: "The reservation can no longer be edited, cancelled or checked in",
+    RESERVATION_DATES_INVALID:
+      "Departure must be after arrival and the stay cannot exceed 60 nights",
+    RESERVATION_GUESTS_INVALID:
+      "There must be at least one adult and guests cannot exceed the room type capacity",
+    RESERVATION_ROOM_TYPE_NOT_FOUND: "Room type not found or inactive",
+    ROOM_NOT_FOUND: "Room not found",
+    ROOM_TAKEN: "The room already has another active reservation for those dates",
+    ROOM_NOT_AVAILABLE: "The room is not available",
     INVALID_PASSWORD: "Current password is incorrect",
     PASSWORD_UNCHANGED: "New password must be different from the current one",
     INVALID_CREDENTIALS: "Invalid credentials",

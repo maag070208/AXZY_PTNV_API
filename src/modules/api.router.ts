@@ -21,6 +21,7 @@ import { createTimeClockModule } from "./time-clock";
 import { shouldAutoEnroll, runAutoEnroll } from "./time-clock/services/clock-auto-enroll";
 import { staffRoleKeys } from "@core/permissions";
 import { createHotelModule } from "./hotel-store";
+import { createReceptionModule } from "./reception";
 import { createSuppliersModule } from "./suppliers";
 import { createOvertimeModule } from "./overtime";
 import { EmployeeDocumentService } from "./hr/services/employee-document.service";
@@ -62,6 +63,8 @@ const materialOutputRouter = createMaterialOutputsModule(inventoryService);
 // Los equipos dañados abren ticket de mantenimiento con el mismo servicio del módulo de tickets.
 const hotelTickets = new TicketService(notificationService, prismaClient);
 const hotelRouter = createHotelModule(auditPort.createLog, notificationService, hotelTickets);
+// Recepción: reservas, tablero del día y habitaciones disponibles (reutiliza hotel-store).
+const { router: receptionRouter } = createReceptionModule();
 const ticketRouter = createTicketsModule(notificationService);
 const { router: personalRouter, records: employeeRecords } = createPersonalModule(notificationService, auditPort.createLog);
 
@@ -289,6 +292,7 @@ apiRouter.use("/overtime", overtimeRouter);
 apiRouter.use("/time-clock", timeClockRouter);
 apiRouter.use("/kitchen", kitchenRouter);
 apiRouter.use("/hotel", hotelRouter);
+apiRouter.use("/reception", receptionRouter);
 apiRouter.use("/suppliers", createSuppliersModule(auditPort.createLog));
 
 export default apiRouter;
