@@ -45,6 +45,9 @@ const addDays = (dayKey: string, days: number) => {
   return dateKeyOf(d);
 };
 
+/** Estados que cuentan como día trabajado (pantalla, Excel y PDF de pre-nómina). */
+const WORKED_STATUSES = new Set<WeeklyAttendanceDayStatus>(["WORKED", "OVERTIME", "INCOMPLETE", "REST_WORKED"]);
+
 const emptyTotals = (): WeeklyAttendanceTotals => ({
   workedMin: 0,
   scheduledMin: 0,
@@ -55,6 +58,7 @@ const emptyTotals = (): WeeklyAttendanceTotals => ({
   missingMin: 0,
   absences: 0,
   incompleteDays: 0,
+  workedDays: 0,
 });
 
 /**
@@ -188,6 +192,7 @@ export class WeeklyAttendanceService {
         if (approval === "REJECTED") totals.rejectedExtraMin += workday.extraMin;
         if (status === "ABSENCE") totals.absences += 1;
         if (status === "INCOMPLETE") totals.incompleteDays += 1;
+        if (WORKED_STATUSES.has(status)) totals.workedDays += 1;
 
         const entries = daySessions.map((s) => s.entryAt).filter((v): v is string => v !== null).sort();
         const exits = daySessions.map((s) => s.exitAt).filter((v): v is string => v !== null).sort();

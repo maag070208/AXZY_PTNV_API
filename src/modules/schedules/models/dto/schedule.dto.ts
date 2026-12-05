@@ -170,6 +170,7 @@ const WeeklyAttendanceTotalsSchema = z.object({
   missingMin: z.number(),
   absences: z.number(),
   incompleteDays: z.number(),
+  workedDays: z.number(),
 });
 
 export const WeeklyAttendanceReportSchema = registry.register(

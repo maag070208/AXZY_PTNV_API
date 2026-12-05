@@ -136,6 +136,8 @@ export interface WeeklyAttendanceTotals {
   missingMin: number;
   absences: number;
   incompleteDays: number;
+  /** Días con trabajo (normal, con extra, incompleto o descanso trabajado). */
+  workedDays: number;
 }
 
 export interface WeeklyAttendanceRow {

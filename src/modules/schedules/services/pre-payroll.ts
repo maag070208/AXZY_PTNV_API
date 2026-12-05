@@ -3,7 +3,7 @@ import type { WeeklyAttendanceDayStatus, WeeklyAttendanceReport } from "../model
 /**
  * Pre-nómina semanal en forma neutra (sin formato): la consumen el Excel
  * (`payroll-excel.ts`) y el PDF de la web, para que las reglas (clave por
- * estado, agrupación, consecutivo, días trabajados, periodo) vivan en un solo lugar.
+ * estado, agrupación, consecutivo, periodo; los días trabajados vienen del reporte) vivan en un solo lugar.
  */
 
 /** Clave de la pre-nómina por estado del reporte semanal. Sin clave = celda vacía. */
@@ -15,8 +15,6 @@ const STATUS_KEY: Partial<Record<WeeklyAttendanceDayStatus, string>> = {
   REST: "D",
   ABSENCE: "F",
 };
-/** Claves que cuentan como día trabajado. */
-const WORKED_KEYS = new Set(["X", "DT", "FT"]);
 
 export const MONTHS = [
   "ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO",
@@ -110,12 +108,10 @@ export const buildPrePayroll = (report: WeeklyAttendanceReport): PrePayroll => {
     if (r.payrollType === "SALARIES") totals.salaries += 1;
     else if (r.payrollType === "WAGE_LIST") totals.wageList += 1;
 
-    let worked = 0;
     const codes = r.days.map((d) => {
       const key = STATUS_KEY[d.status] ?? null;
       if (!key) return null;
       counts[key] = (counts[key] ?? 0) + 1;
-      if (WORKED_KEYS.has(key)) worked += 1;
       return key;
     });
     groups[groups.length - 1].rows.push({
@@ -123,7 +119,7 @@ export const buildPrePayroll = (report: WeeklyAttendanceReport): PrePayroll => {
       employeeNumber: r.employeeNumber ?? null,
       name: r.name.toUpperCase(),
       codes,
-      worked,
+      worked: r.totals.workedDays,
     });
   }
 
