@@ -3363,6 +3363,7 @@ enum ReservationStatus {
   CHECKED_OUT
   CANCELLED
   NO_SHOW
+  EXPIRED
 }
 
 /// Canal por el que llegó la reserva.
@@ -3402,6 +3403,9 @@ model Reservation {
   notes         String?
   createdById   String?
   createdBy     User?               @relation("ReservationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  /// Fecha en que expira el apartado (solo PENDING con habitación); al pasar,
+  /// la reserva deja de bloquear la habitación y el barrido la marca EXPIRED.
+  holdExpiresAt DateTime?
   checkedInAt   DateTime?
   checkedOutAt  DateTime?
   cancelledAt   DateTime?
@@ -3414,5 +3418,6 @@ model Reservation {
   @@index([departureDate])
   @@index([roomId, arrivalDate])
   @@index([roomTypeId])
+  @@index([status, holdExpiresAt])
   @@map("reservations")
 }

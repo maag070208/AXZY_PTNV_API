@@ -11,11 +11,16 @@ export const RESERVATION_STATUSES = [
   "CHECKED_OUT",
   "CANCELLED",
   "NO_SHOW",
+  "EXPIRED",
 ] as const;
 
 export type ReservationStatusValue = (typeof RESERVATION_STATUSES)[number];
 
-/** Estados que ocupan la habitación para el traslape de fechas. */
+/**
+ * Estados que ocupan la habitación para el traslape de fechas. Un PENDING solo
+ * cuenta mientras su apartado siga vigente (`holdExpiresAt > now`); lo resuelve
+ * la condición `occupancyWhere` del servicio.
+ */
 export const ACTIVE_RESERVATION_STATUSES = [
   "PENDING",
   "CONFIRMED",
@@ -54,6 +59,8 @@ export interface ReservationRow {
   totalAmount: number;
   room: ReservationRoomRef | null;
   roomType: ReservationTypeRef | null;
+  /** Fin del apartado (solo PENDING); `null` si no expira. */
+  holdExpiresAt: string | null;
   createdAt: string;
 }
 
@@ -110,6 +117,13 @@ export interface ReservationCreateInput {
   arrivalDate: string;
   departureDate: string;
   roomTypeId?: string | null;
+  /**
+   * Habitación a ocupar desde el alta. Con `holdMinutes` la reserva nace
+   * PENDING y aparta la habitación; sin él nace CONFIRMED.
+   */
+  roomId?: string | null;
+  /** Apartado en minutos: 1..120. Exige `roomId`. */
+  holdMinutes?: number | null;
   nightlyRate: number;
   channel?: ReservationChannelValue | null;
   notes?: string | null;
@@ -118,7 +132,13 @@ export interface ReservationCreateInput {
 export interface ReservationUpdateInput extends Partial<ReservationCreateInput> {}
 
 export interface ReservationCheckInInput {
+  roomId?: string | null;
+}
+
+export interface ReservationHoldInput {
   roomId: string;
+  /** Minutos de vigencia del apartado (1..120). */
+  minutes?: number;
 }
 
 export interface ReservationCancelInput {

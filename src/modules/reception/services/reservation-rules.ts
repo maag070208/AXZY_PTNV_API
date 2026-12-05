@@ -42,6 +42,17 @@ export const assertGuests = (
   }
 };
 
+/**
+ * Vigencia del apartado en minutos: entero entre 1 y 120. El apartado vencido
+ * libera la habitación (el barrido lo marca EXPIRED).
+ */
+export const assertHoldMinutes = (minutes: number): number => {
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > 120) {
+    throw new HttpError(422, "RESERVATION_HOLD_INVALID");
+  }
+  return minutes;
+};
+
 /** Folio del contrato: `PN-00001` (5 dígitos, consecutivo por año). */
 export const reservationFolio = (sequence: number): string =>
   `PN-${String(sequence).padStart(5, "0")}`;

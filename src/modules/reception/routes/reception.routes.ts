@@ -9,6 +9,7 @@ import {
   ReservationCheckInDto,
   ReservationCreateDto,
   ReservationDetailSchema,
+  ReservationHoldDto,
   ReservationTableResponseSchema,
   ReservationUpdateDto,
   RoomTypeOptionSchema,
@@ -67,7 +68,9 @@ export const createReceptionRouter = (controller: ReceptionController): Router =
     summary: "Create a reservation",
     description:
       "The API assigns the `PN-00001` folio from `document_sequences` and computes " +
-      "`totalAmount` = nights × nightlyRate. Status starts as CONFIRMED.",
+      "`totalAmount` = nights × nightlyRate. Without `holdMinutes` the reservation " +
+      "starts CONFIRMED; with `roomId` + `holdMinutes` it starts PENDING holding " +
+      "that room (409 `ROOM_TAKEN` if another active reservation overlaps).",
     security: bearer,
     request: {
       body: { required: true, content: { "application/json": { schema: ReservationCreateDto } } },
@@ -101,6 +104,50 @@ export const createReceptionRouter = (controller: ReceptionController): Router =
       404: { description: "Reservation not found" },
       409: { description: "RESERVATION_LOCKED (already checked in or closed)" },
       422: { description: "Invalid dates or guest count" },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/hold",
+    tags: ["Reception"],
+    summary: "Hold a room for a PENDING reservation (no double booking)",
+    description:
+      "Locks the room row, rejects an overlapping active reservation with 409 " +
+      "`ROOM_TAKEN` and sets `holdExpiresAt` (1..120 minutes, default 15). The " +
+      "expired hold releases the room and the row is swept to EXPIRED.",
+    security: bearer,
+    parameters: [idParam],
+    request: {
+      body: { required: true, content: { "application/json": { schema: ReservationHoldDto } } },
+    },
+    responses: {
+      200: {
+        description: "Reservation holding the room",
+        content: { "application/json": { schema: ReservationDetailSchema } },
+      },
+      404: { description: "Reservation or room not found" },
+      409: { description: "ROOM_TAKEN / RESERVATION_LOCKED" },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/confirm",
+    tags: ["Reception"],
+    summary: "Confirm a held reservation (payment approved)",
+    description:
+      "PENDING → CONFIRMED. If the hold expired and another reservation already " +
+      "took the room, responds 409 `ROOM_TAKEN` instead of confirming.",
+    security: bearer,
+    parameters: [idParam],
+    responses: {
+      200: {
+        description: "Confirmed reservation",
+        content: { "application/json": { schema: ReservationDetailSchema } },
+      },
+      404: { description: "Reservation not found" },
+      409: { description: "RESERVATION_LOCKED / ROOM_TAKEN" },
     },
   });
 
@@ -241,6 +288,16 @@ export const createReceptionRouter = (controller: ReceptionController): Router =
     "/reservations/:id",
     requiresPermission("reception.manage"),
     asyncHandler(controller.update)
+  );
+  router.post(
+    "/reservations/:id/hold",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.hold)
+  );
+  router.post(
+    "/reservations/:id/confirm",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.confirm)
   );
   router.post(
     "/reservations/:id/check-in",

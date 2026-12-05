@@ -23,6 +23,8 @@ export const ReservationCreateDto = registry.register(
     arrivalDate: DateKey,
     departureDate: DateKey,
     roomTypeId: z.string().min(1).nullish(),
+    roomId: z.string().min(1).nullish(),
+    holdMinutes: z.number().int().min(1).max(120).nullish(),
     nightlyRate: z.number().min(0).max(9_999_999.99),
     channel: ReservationChannelSchema.nullish(),
     notes: z.string().trim().max(1000).nullish(),
@@ -36,7 +38,15 @@ export const ReservationUpdateDto = registry.register(
 
 export const ReservationCheckInDto = registry.register(
   "ReservationCheckInInput",
-  z.object({ roomId: z.string().min(1) })
+  z.object({ roomId: z.string().min(1).nullish() })
+);
+
+export const ReservationHoldDto = registry.register(
+  "ReservationHoldInput",
+  z.object({
+    roomId: z.string().min(1),
+    minutes: z.number().int().min(1).max(120).optional(),
+  })
 );
 
 export const ReservationCancelDto = registry.register(
@@ -87,6 +97,7 @@ export const ReservationDetailSchema = registry.register(
     checkedOutAt: z.string().nullable(),
     cancelledAt: z.string().nullable(),
     cancelReason: z.string().nullable(),
+    holdExpiresAt: z.string().nullable(),
     updatedAt: z.string(),
   })
 );

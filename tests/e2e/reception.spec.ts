@@ -105,6 +105,87 @@ test.describe("Recepción — reservas (E2E)", () => {
     expect((await res.json()).code).toBe("INSUFFICIENT_PERMISSIONS");
   });
 
+  test("apartado: bloquea la habitación, confirma y libera al vencer", async ({ ctxAdmin }) => {
+    await db.hotelRoom.update({ where: { id: roomId! }, data: { status: "AVAILABLE" } });
+
+    const arrival = plusDays(todayKey(), 10);
+    const departure = plusDays(arrival, 2);
+    const base = {
+      arrivalDate: arrival,
+      departureDate: departure,
+      nightlyRate: 1000,
+      roomId,
+      holdMinutes: 15,
+    };
+
+    // Apartado: nace PENDING, con vencimiento, y saca la habitación de disponibles.
+    const heldRes = await ctxAdmin.post("reception/reservations", {
+      data: { ...base, guestName: `${PREFIX} Apartado` },
+    });
+    expect(heldRes.status()).toBe(201);
+    const held = (await heldRes.json()) as Record<string, unknown>;
+    reservationIds.push(held.id as string);
+    expect(held.status).toBe("PENDING");
+    expect(held.holdExpiresAt).toBeTruthy();
+
+    const availableHeld = await ctxAdmin.get(
+      `reception/rooms/available?from=${arrival}&to=${departure}`
+    );
+    expect(((await availableHeld.json()) as Array<{ id: string }>).some((r) => r.id === roomId)).toBe(false);
+
+    // Otra reserva para la misma habitación y fechas: no puede apartarla.
+    const clash = await ctxAdmin.post("reception/reservations", {
+      data: { ...base, guestName: `${PREFIX} Choque` },
+    });
+    expect(clash.status()).toBe(409);
+    expect((await clash.json()).code).toBe("ROOM_TAKEN");
+
+    // Apartado sin habitación: error de validación explícito.
+    const noRoom = await ctxAdmin.post("reception/reservations", {
+      data: { guestName: `${PREFIX} Sin cuarto`, arrivalDate: arrival, departureDate: departure, nightlyRate: 900, holdMinutes: 15 },
+    });
+    expect(noRoom.status()).toBe(422);
+    expect((await noRoom.json()).code).toBe("RESERVATION_HOLD_ROOM_REQUIRED");
+
+    // Confirmar (pago aprobado) deja la reserva CONFIRMED y sin vencimiento.
+    const confirmed = await ctxAdmin.post(`reception/reservations/${held.id}/confirm`, { data: {} });
+    expect(confirmed.status()).toBe(200);
+    const confirmedBody = (await confirmed.json()) as Record<string, unknown>;
+    expect(confirmedBody.status).toBe("CONFIRMED");
+    expect(confirmedBody.holdExpiresAt).toBeNull();
+
+    // Apartado que vence: el barrido lo pasa a EXPIRED y la habitación vuelve.
+    const lateArrival = plusDays(arrival, 5);
+    const lateRes = await ctxAdmin.post("reception/reservations", {
+      data: {
+        guestName: `${PREFIX} Vence`,
+        arrivalDate: lateArrival,
+        departureDate: plusDays(lateArrival, 2),
+        nightlyRate: 500,
+        roomId,
+        holdMinutes: 1,
+      },
+    });
+    expect(lateRes.status()).toBe(201);
+    const expiring = (await lateRes.json()) as Record<string, unknown>;
+    reservationIds.push(expiring.id as string);
+
+    await db.reservation.update({
+      where: { id: expiring.id as string },
+      data: { holdExpiresAt: new Date(Date.now() - 60_000) },
+    });
+    // El barrido corre al leer y está limitado a uno cada 5 s.
+    await new Promise((resolve) => setTimeout(resolve, 5_200));
+
+    const availableAfter = await ctxAdmin.get(
+      `reception/rooms/available?from=${lateArrival}&to=${plusDays(lateArrival, 2)}`
+    );
+    expect(((await availableAfter.json()) as Array<{ id: string }>).some((r) => r.id === roomId)).toBe(true);
+
+    const swept = await db.reservation.findUnique({ where: { id: expiring.id as string } });
+    expect(swept?.status).toBe("EXPIRED");
+  });
+
   test("reserva: folio PN-, total, tabla, tablero, check-in, check-out y cancelación", async ({
     ctxAdmin,
   }) => {

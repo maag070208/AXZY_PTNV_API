@@ -4,6 +4,7 @@ import {
   ReservationCancelDto,
   ReservationCheckInDto,
   ReservationCreateDto,
+  ReservationHoldDto,
   ReservationUpdateDto,
 } from "../models/dto/reception.dto";
 import type { ReceptionService } from "../services/reception.service";
@@ -30,7 +31,7 @@ export class ReceptionController {
 
   update = async (req: Request, res: Response): Promise<void> => {
     const input = ReservationUpdateDto.parse(req.body);
-    res.json(await this.service.update(req.params.id, input));
+    res.json(await this.service.update(req.params.id, input, actorId(req)));
   };
 
   checkIn = async (req: Request, res: Response): Promise<void> => {
@@ -42,9 +43,18 @@ export class ReceptionController {
     res.json(await this.service.checkOut(req.params.id, actorId(req)));
   };
 
+  hold = async (req: Request, res: Response): Promise<void> => {
+    const input = ReservationHoldDto.parse(req.body);
+    res.json(await this.service.hold(req.params.id, input, actorId(req)));
+  };
+
+  confirm = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.confirm(req.params.id, actorId(req)));
+  };
+
   cancel = async (req: Request, res: Response): Promise<void> => {
     const input = ReservationCancelDto.parse(req.body ?? {});
-    res.json(await this.service.cancel(req.params.id, input));
+    res.json(await this.service.cancel(req.params.id, input, actorId(req)));
   };
 
   roomTypes = async (_req: Request, res: Response): Promise<void> => {

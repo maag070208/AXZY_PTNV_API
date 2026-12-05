@@ -46,3 +46,44 @@ export const broadcastDashboardEvent = async ({ message, ...event }: DashboardEv
   const lng = await systemLanguage();
   await channel.publish("UPDATE", { ...event, message: message(lng), at: new Date().toISOString() });
 };
+
+/** Evento de reservas de recepción: canal `reception` (tablero y lista en vivo). */
+export type ReservationEventType =
+  | "CREATED"
+  | "HELD"
+  | "CONFIRMED"
+  | "CANCELLED"
+  | "EXPIRED"
+  | "UPDATED"
+  | "CHECKED_IN"
+  | "CHECKED_OUT";
+
+export interface ReservationEvent {
+  type: ReservationEventType;
+  /** Quién lo provocó: la pantalla no se avisa a sí misma. */
+  actorId: string | null;
+  reservationId: string;
+  folio: string;
+  status: string;
+  guestName: string;
+  roomId: string | null;
+  roomNumber: string | null;
+  arrivalDate: string;
+  departureDate: string;
+}
+
+/**
+ * Publica el cambio de una reserva para que las pantallas de recepción (y la
+ * app del huésped) refresquen sin recargar. Un fallo de Ably NUNCA debe tumbar
+ * la operación: la reserva ya quedó confirmada en la base.
+ */
+export const broadcastReservationEvent = async (event: ReservationEvent) => {
+  try {
+    const client = getAbly();
+    await client.channels
+      .get("reception")
+      .publish(event.type, { ...event, at: new Date().toISOString() });
+  } catch {
+    // Realtime es best-effort: la verdad está en la base.
+  }
+};
