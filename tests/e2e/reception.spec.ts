@@ -949,11 +949,12 @@ test.describe("Recepción — cobros, caja y cuenta fase 2 (E2E)", () => {
     const detail = (await (await ctxManager.get(`reception/cash-sessions/${sessionId}`)).json()) as {
       expectedMxn: number;
       expectedUsd: number;
-      movements: unknown[];
+      movements: { method: string }[];
     };
     expect(detail.expectedMxn).toBe(400);
     expect(detail.expectedUsd).toBe(20);
-    expect(detail.movements).toHaveLength(3);
+    // Las transferencias del walk-in también se ligan a la caja abierta; el efectivo son 3 movimientos.
+    expect(detail.movements.filter((m) => m.method === "CASH")).toHaveLength(3);
 
     const closed = await ctxManager.post(path, {
       data: { countedMxn: 390, countedUsd: 20, differenceReason: "E2E faltante" },
@@ -1069,6 +1070,10 @@ test.describe("Recepción — tarifas, cupos, políticas y lista de espera fase 
 
   test.afterAll(async () => {
     await db.waitlistEntry.deleteMany({ where: { roomTypeId: { in: typeIds() } } });
+    // Los pagos no se borran en cascada (dinero): primero reembolsos y pagos de esas reservas.
+    const byType = { reservation: { roomTypeId: { in: typeIds() } } };
+    await db.paymentRefund.deleteMany({ where: { payment: byType } });
+    await db.reservationPayment.deleteMany({ where: byType });
     await db.reservation.deleteMany({ where: { roomTypeId: { in: typeIds() } } });
     await db.rate.deleteMany({ where: { roomTypeId: { in: typeIds() } } });
     await db.package.deleteMany({ where: { roomTypeId: { in: typeIds() } } });

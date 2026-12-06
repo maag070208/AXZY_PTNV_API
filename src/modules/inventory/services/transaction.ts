@@ -8,14 +8,29 @@ type Tx = Prisma.TransactionClient;
  * abortó por chocar con otra operación concurrente (Serializable, P2034) o dos
  * operaciones sacaron el mismo folio (`count() + 1`, P2002 sobre `number`).
  */
-const isRetryableConflict = (err: unknown): boolean =>
-  err instanceof Prisma.PrismaClientKnownRequestError &&
-  (err.code === "P2034" ||
-    ([] as string[])
-      .concat((err.meta?.target as string[] | string) ?? [])
-      .includes("number"));
+// SQLSTATE de Postgres que significan "repite la transacción": fallo de serialización y deadlock.
+const RETRYABLE_SQLSTATES = ["40001", "40P01"];
+// Únicos que dos operaciones concurrentes pueden pisar y que al repetir se resuelven solos:
+// consecutivos (`number`), una clave de idempotencia (la repetición devuelve lo ya escrito) y
+// el código exprés aleatorio.
+const RETRYABLE_UNIQUE_TARGETS = ["number", "idempotencyKey", "passCode"];
 
-const MAX_TX_ATTEMPTS = 3;
+const isRetryableConflict = (err: unknown): boolean => {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError)) return false;
+  if (err.code === "P2034") return true;
+  // Un `$queryRaw` (p.ej. `SELECT … FOR UPDATE`) que choca llega como P2010 con el SQLSTATE en meta.
+  if (err.code === "P2010") {
+    const sqlState = String((err.meta as { code?: unknown } | undefined)?.code ?? "");
+    return RETRYABLE_SQLSTATES.includes(sqlState) || RETRYABLE_SQLSTATES.some((s) => err.message.includes(s));
+  }
+  if (err.code === "P2002") {
+    const targets = ([] as string[]).concat((err.meta?.target as string[] | string) ?? []);
+    return targets.some((t) => RETRYABLE_UNIQUE_TARGETS.some((r) => t.includes(r)));
+  }
+  return false;
+};
+
+const MAX_TX_ATTEMPTS = 5;
 
 /**
  * Corre `fn` en una transacción Serializable con reintento ante choques

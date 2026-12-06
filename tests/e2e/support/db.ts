@@ -214,6 +214,7 @@ const receptionE2EWhere = {
     { guestName: { startsWith: E2E_PREFIX } },
     { notes: { startsWith: E2E_PREFIX } },
     { room: { is: { number: { startsWith: E2E_PREFIX } } } },
+    { roomType: { is: { name: { startsWith: E2E_PREFIX } } } },
   ],
 };
 
@@ -234,15 +235,21 @@ export const clearReceptionPaymentsE2E = async (): Promise<void> => {
     await db.paymentRefund.deleteMany({ where: { paymentId: { in: paymentIds } } });
     await db.reservationPayment.deleteMany({ where: { id: { in: paymentIds } } });
   }
-  await db.cashSession.deleteMany({ where: { notes: { startsWith: E2E_PREFIX } } });
+  // Cajas de prueba: con prefijo en las notas o abiertas por un usuario E2E (sus cobros ya se borraron arriba).
+  await db.cashSession.deleteMany({
+    where: { OR: [{ notes: { startsWith: E2E_PREFIX } }, { user: { is: { username: { startsWith: "e2e_" } } } }] },
+  });
 };
 
 export const clearReceptionE2E = async (): Promise<number> => {
   await clearReceptionPaymentsE2E();
   const reservations = await db.reservation.deleteMany({ where: receptionE2EWhere });
 
+  // Los números cortos (p.ej. `E2W-…`) no llevan el prefijo completo: también por tipo E2E.
   const rooms = await db.hotelRoom.findMany({
-    where: { number: { startsWith: E2E_PREFIX } },
+    where: {
+      OR: [{ number: { startsWith: E2E_PREFIX } }, { type: { is: { name: { startsWith: E2E_PREFIX } } } }],
+    },
     select: { id: true },
   });
   const roomIds = rooms.map((room) => room.id);
