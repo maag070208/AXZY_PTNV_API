@@ -595,3 +595,37 @@ export const rosterAlertEmail = (input: RosterAlertEmailInput): EmailContent => 
   };
 };
 
+
+export interface WaitlistOfferEmailInput {
+  language: Language;
+  roomType: string;
+  arrival: string;
+  departure: string;
+  expiresAt: Date;
+}
+
+/** Aviso al huésped de la lista de espera: se le apartó una habitación por unos minutos. */
+export const waitlistOfferEmail = (input: WaitlistOfferEmailInput): EmailContent => {
+  const { language: lng } = input;
+  const body = card({
+    title: t("emails.waitlistOffer.cardTitle", {}, lng),
+    content: `
+      ${fieldTable([
+        fieldRow(t("emails.waitlistOffer.room", {}, lng), input.roomType, { first: true, strong: true }),
+        fieldRow(t("emails.waitlistOffer.arrival", {}, lng), input.arrival),
+        fieldRow(t("emails.waitlistOffer.departure", {}, lng), input.departure),
+        fieldRow(t("emails.waitlistOffer.expires", {}, lng), formatDateTime(input.expiresAt, lng)),
+      ])}
+      ${hint(t("emails.waitlistOffer.hint", {}, lng), "12px 0 0 0")}
+    `,
+  });
+  return {
+    subject: t("emails.waitlistOffer.subject", {}, lng),
+    html: layoutEmail({
+      language: lng,
+      title: t("emails.waitlistOffer.title", {}, lng),
+      preview: t("emails.waitlistOffer.preview", { roomType: input.roomType }, lng),
+      content: body,
+    }),
+  };
+};

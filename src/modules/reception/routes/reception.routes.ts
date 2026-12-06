@@ -35,6 +35,31 @@ import {
   RoomTypeOptionSchema,
   ReservedTableQuerySchema,
 } from "../models/dto/reception.dto";
+import {
+  CancellationQuoteSchema,
+  ForecastSchema,
+  PackageCreateDto,
+  PackageSchema,
+  PackageTableResponseSchema,
+  PackageUpdateDto,
+  PolicyCreateDto,
+  PolicySchema,
+  PolicyUpdateDto,
+  QuoteQuerySchema,
+  QuoteSchema,
+  QuotaCreateDto,
+  QuotaSchema,
+  QuotaUpdateDto,
+  RateCreateDto,
+  RateSchema,
+  RateTableResponseSchema,
+  RateUpdateDto,
+  SettingsDto,
+  SettingsSchema,
+  WaitlistCreateDto,
+  WaitlistSchema,
+  WaitlistTableResponseSchema,
+} from "../models/dto/reception-rates.dto";
 import type { ReceptionController } from "../controllers/reception.controller";
 
 const bearer = [{ bearerAuth: [] }];
@@ -644,6 +669,114 @@ export const createReceptionRouter = (controller: ReceptionController): Router =
     responses: { ...cashResponse(200), 404: { description: "CASH_SESSION_NOT_FOUND" } },
   });
 
+  // ── Fase 4: tarifas, paquetes, cupos, políticas, lista de espera ───────────
+  const tableBody = { required: true, content: { "application/json": { schema: ReservedTableQuerySchema } } };
+  const json = (schema: z.ZodTypeAny, description = "OK") => ({
+    description,
+    content: { "application/json": { schema } },
+  });
+  const reg = (
+    method: "get" | "post" | "patch" | "put" | "delete",
+    path: string,
+    summary: string,
+    extra: Record<string, unknown> = {}
+  ) =>
+    registerPath({
+      method,
+      path: `/reception${path}`,
+      tags: ["Reception"],
+      summary,
+      security: bearer,
+      ...extra,
+    } as unknown as Parameters<typeof registerPath>[0]);
+
+  reg("get", "/policies", "Cancellation policies (`?all=1` includes inactive)", {
+    responses: { 200: json(PolicySchema.array()) },
+  });
+  reg("post", "/policies", "Create a cancellation policy (reception.rates)", {
+    request: body(PolicyCreateDto),
+    responses: { 201: json(PolicySchema), 409: { description: "POLICY_NAME_TAKEN" } },
+  });
+  reg("patch", "/policies/{id}", "Edit / activate a cancellation policy (reception.rates)", {
+    parameters: [idParam],
+    request: body(PolicyUpdateDto),
+    responses: { 200: json(PolicySchema), 404: { description: "CANCELLATION_POLICY_NOT_FOUND" } },
+  });
+  reg("post", "/rates/table", "Server-side table of rates. Filters: name, roomType (id), active, dates (range overlap)", {
+    request: { body: tableBody },
+    responses: { 200: json(RateTableResponseSchema) },
+  });
+  reg("get", "/rates/{id}", "Rate detail", { parameters: [idParam], responses: { 200: json(RateSchema) } });
+  reg("post", "/rates", "Create a rate (reception.rates)", {
+    request: body(RateCreateDto),
+    responses: { 201: json(RateSchema), 422: { description: "RATE_INVALID_RANGE" } },
+  });
+  reg("patch", "/rates/{id}", "Edit a rate (reception.rates)", {
+    parameters: [idParam],
+    request: body(RateUpdateDto),
+    responses: { 200: json(RateSchema) },
+  });
+  reg("post", "/packages/table", "Server-side table of packages. Filters: name, roomType (id), active, dates", {
+    request: { body: tableBody },
+    responses: { 200: json(PackageTableResponseSchema) },
+  });
+  reg("get", "/packages/{id}", "Package detail", { parameters: [idParam], responses: { 200: json(PackageSchema) } });
+  reg("post", "/packages", "Create a package (reception.rates)", {
+    request: body(PackageCreateDto),
+    responses: { 201: json(PackageSchema) },
+  });
+  reg("patch", "/packages/{id}", "Edit a package (reception.rates)", {
+    parameters: [idParam],
+    request: body(PackageUpdateDto),
+    responses: { 200: json(PackageSchema) },
+  });
+  reg("get", "/quotas", "Room type quotas (optional `?roomTypeId`)", {
+    responses: { 200: json(QuotaSchema.array()) },
+  });
+  reg("post", "/quotas", "Create a quota (reception.rates)", {
+    request: body(QuotaCreateDto),
+    responses: { 201: json(QuotaSchema) },
+  });
+  reg("patch", "/quotas/{id}", "Edit a quota (reception.rates)", {
+    parameters: [idParam],
+    request: body(QuotaUpdateDto),
+    responses: { 200: json(QuotaSchema) },
+  });
+  reg("delete", "/quotas/{id}", "Delete a quota (reception.rates)", {
+    parameters: [idParam],
+    responses: { 204: { description: "Deleted" } },
+  });
+  reg("get", "/settings", "Reception settings", { responses: { 200: json(SettingsSchema) } });
+  reg("put", "/settings", "Update reception settings (reception.rates)", {
+    request: body(SettingsDto),
+    responses: { 200: json(SettingsSchema) },
+  });
+  reg("get", "/quote", "Availability by room type + applicable rates and packages", {
+    description:
+      "Same per-type availability rule as create/hold/confirm. `excludeReservationId` keeps an edited reservation from counting itself.",
+    request: { query: QuoteQuerySchema },
+    responses: { 200: json(QuoteSchema), 404: { description: "Room type not found" } },
+  });
+  reg("get", "/reservations/{id}/cancellation-quote", "Penalty and suggested refund if cancelled now", {
+    parameters: [idParam],
+    responses: { 200: json(CancellationQuoteSchema) },
+  });
+  reg("post", "/waitlist/table", "Waitlist table. Filters: status, roomType (id), guest, arrivalDate (range)", {
+    request: { body: tableBody },
+    responses: { 200: json(WaitlistTableResponseSchema) },
+  });
+  reg("post", "/waitlist", "Add a guest to the waitlist", {
+    request: body(WaitlistCreateDto),
+    responses: { 201: json(WaitlistSchema) },
+  });
+  reg("post", "/waitlist/{id}/cancel", "Cancel a waitlist entry", {
+    parameters: [idParam],
+    responses: { 200: json(WaitlistSchema), 409: { description: "WAITLIST_INVALID_STATUS" } },
+  });
+  reg("get", "/occupancy-forecast", "Global occupancy forecast (`?days=7`, max 60)", {
+    responses: { 200: json(ForecastSchema) },
+  });
+
   router.use(authenticate);
 
   router.get(
@@ -817,6 +950,33 @@ export const createReceptionRouter = (controller: ReceptionController): Router =
     requiresPermission("reception.manage"),
     asyncHandler(controller.cashDetail)
   );
+
+  const view = requiresPermission("reception.view");
+  const manage = requiresPermission("reception.manage");
+  const rates = requiresPermission("reception.rates");
+  router.get("/policies", view, asyncHandler(controller.listPolicies));
+  router.post("/policies", rates, asyncHandler(controller.createPolicy));
+  router.patch("/policies/:id", rates, asyncHandler(controller.updatePolicy));
+  router.post("/rates/table", view, asyncHandler(controller.ratesTable));
+  router.get("/rates/:id", view, asyncHandler(controller.getRate));
+  router.post("/rates", rates, asyncHandler(controller.createRate));
+  router.patch("/rates/:id", rates, asyncHandler(controller.updateRate));
+  router.post("/packages/table", view, asyncHandler(controller.packagesTable));
+  router.get("/packages/:id", view, asyncHandler(controller.getPackage));
+  router.post("/packages", rates, asyncHandler(controller.createPackage));
+  router.patch("/packages/:id", rates, asyncHandler(controller.updatePackage));
+  router.get("/quotas", view, asyncHandler(controller.listQuotas));
+  router.post("/quotas", rates, asyncHandler(controller.createQuota));
+  router.patch("/quotas/:id", rates, asyncHandler(controller.updateQuota));
+  router.delete("/quotas/:id", rates, asyncHandler(controller.deleteQuota));
+  router.get("/settings", view, asyncHandler(controller.getSettings));
+  router.put("/settings", rates, asyncHandler(controller.updateSettings));
+  router.get("/quote", view, asyncHandler(controller.quote));
+  router.get("/reservations/:id/cancellation-quote", view, asyncHandler(controller.cancellationQuote));
+  router.post("/waitlist/table", view, asyncHandler(controller.waitlistTable));
+  router.post("/waitlist", manage, asyncHandler(controller.createWaitlist));
+  router.post("/waitlist/:id/cancel", manage, asyncHandler(controller.cancelWaitlist));
+  router.get("/occupancy-forecast", view, asyncHandler(controller.occupancyForecast));
 
   return router;
 };

@@ -36,6 +36,17 @@ export interface NotifyDocumentUploadedInput {
   userName: string;
 }
 
+export interface NotifyWaitlistOfferedInput {
+  guestName: string;
+  guestEmail?: string | null;
+  roomType: string;
+  /** Días de calendario `YYYY-MM-DD`. */
+  arrivalDate: string;
+  departureDate: string;
+  expiresAt: Date;
+  reservationId: string;
+}
+
 export interface NotifyRecipientSummary {
   count: number;
   recipientIds: string[];

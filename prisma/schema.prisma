@@ -322,6 +322,7 @@ model User {
 
   // Recepción: reservas que capturó esta persona.
   reservations      Reservation[]        @relation("ReservationCreatedBy")
+  waitlistEntries   WaitlistEntry[]      @relation("WaitlistCreatedBy")
   reservationEvents ReservationEvent[]   @relation("ReservationEventActor")
   chargesCreated    ReservationCharge[]  @relation("ChargeCreatedBy")
   chargesVoided     ReservationCharge[]  @relation("ChargeVoidedBy")
@@ -2065,19 +2066,23 @@ model HotelZone {
 }
 
 model HotelRoomType {
-  id                 String        @id @default(uuid())
-  name               String        @unique
-  beds               Int           @default(1)
-  capacity           Int           @default(2)
+  id                 String          @id @default(uuid())
+  name               String          @unique
+  beds               Int             @default(1)
+  capacity           Int             @default(2)
   description        String?
-  requiresInspection Boolean       @default(false)
-  active             Boolean       @default(true)
+  requiresInspection Boolean         @default(false)
+  active             Boolean         @default(true)
   kitId              String?
-  kit                HotelKit?     @relation(fields: [kitId], references: [id])
+  kit                HotelKit?       @relation(fields: [kitId], references: [id])
   rooms              HotelRoom[]
   reservations       Reservation[]
-  createdAt          DateTime      @default(now())
-  updatedAt          DateTime      @updatedAt
+  rates              Rate[]
+  packages           Package[]
+  quotas             RoomTypeQuota[]
+  waitlist           WaitlistEntry[]
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
 
   @@map("hotel_room_types")
 }
@@ -3384,55 +3389,65 @@ enum ReservationChannel {
 /// Reserva de habitación. Reutiliza `HotelRoom`/`HotelRoomType` (no duplica
 /// habitaciones) y guarda la estancia como día de calendario (`@db.Date`).
 model Reservation {
-  id               String                 @id @default(uuid())
-  folio            String                 @unique
-  status           ReservationStatus      @default(CONFIRMED)
-  guestName        String
-  guestEmail       String?
-  guestPhone       String?
-  guestDocument    String?
-  adults           Int                    @default(1)
-  children         Int                    @default(0)
+  id                 String                 @id @default(uuid())
+  folio              String                 @unique
+  status             ReservationStatus      @default(CONFIRMED)
+  guestName          String
+  guestEmail         String?
+  guestPhone         String?
+  guestDocument      String?
+  adults             Int                    @default(1)
+  children           Int                    @default(0)
   /// Día de calendario de llegada (no instante).
-  arrivalDate      DateTime               @db.Date
+  arrivalDate        DateTime               @db.Date
   /// Día de calendario de salida (no instante).
-  departureDate    DateTime               @db.Date
-  roomTypeId       String?
-  roomType         HotelRoomType?         @relation(fields: [roomTypeId], references: [id], onDelete: SetNull)
+  departureDate      DateTime               @db.Date
+  roomTypeId         String?
+  roomType           HotelRoomType?         @relation(fields: [roomTypeId], references: [id], onDelete: SetNull)
   /// Se asigna al hacer check-in.
-  roomId           String?
-  room             HotelRoom?             @relation(fields: [roomId], references: [id], onDelete: SetNull)
-  nightlyRate      Decimal                @db.Decimal(10, 2)
+  roomId             String?
+  room               HotelRoom?             @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  nightlyRate        Decimal                @db.Decimal(10, 2)
   /// Noches × tarifa; lo calcula el API.
-  totalAmount      Decimal                @db.Decimal(10, 2)
-  channel          ReservationChannel?
-  notes            String?
-  createdById      String?
-  createdBy        User?                  @relation("ReservationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  totalAmount        Decimal                @db.Decimal(10, 2)
+  channel            ReservationChannel?
+  notes              String?
+  createdById        String?
+  createdBy          User?                  @relation("ReservationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   /// Fecha en que expira el apartado (solo PENDING con habitación); al pasar,
   /// la reserva deja de bloquear la habitación y el barrido la marca EXPIRED.
-  holdExpiresAt    DateTime?
-  checkedInAt      DateTime?
-  checkedOutAt     DateTime?
-  cancelledAt      DateTime?
-  cancelReason     String?
+  holdExpiresAt      DateTime?
+  checkedInAt        DateTime?
+  checkedOutAt       DateTime?
+  cancelledAt        DateTime?
+  cancelReason       String?
   /// Código del pase exprés (6 dígitos); se genera al crear y se puede regenerar.
-  passCode         String?                @unique
+  passCode           String?                @unique
   /// Marca de early check-in (el cargo llega en la fase de pagos).
-  earlyCheckIn     Boolean                @default(false)
+  earlyCheckIn       Boolean                @default(false)
   /// Hora de late check-out "HH:mm" (el cargo llega en la fase de pagos).
-  lateCheckOutTime String?
-  noShowAt         DateTime?
-  noShowReason     String?
+  lateCheckOutTime   String?
+  noShowAt           DateTime?
+  noShowReason       String?
   /// Moneda de la cuenta (la de su tarifa); `totalAmount` y los saldos van en ella.
-  currency         Currency               @default(MXN)
-  guests           ReservationGuest[]
-  events           ReservationEvent[]
-  charges          ReservationCharge[]
-  payments         ReservationPayment[]
-  taxProfile       ReservationTaxProfile?
-  createdAt        DateTime               @default(now())
-  updatedAt        DateTime               @updatedAt
+  currency           Currency               @default(MXN)
+  /// Tarifa o paquete con el que se calculó el precio (null = tarifa manual).
+  rateId             String?
+  rate               Rate?                  @relation(fields: [rateId], references: [id], onDelete: SetNull)
+  packageId          String?
+  package            Package?               @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  /// Desglose del precio: origen y monto por noche.
+  pricing            Json?
+  /// Fotografía de la política de cancelación al crear/cambiar la tarifa.
+  cancellationPolicy Json?
+  waitlistEntry      WaitlistEntry?
+  guests             ReservationGuest[]
+  events             ReservationEvent[]
+  charges            ReservationCharge[]
+  payments           ReservationPayment[]
+  taxProfile         ReservationTaxProfile?
+  createdAt          DateTime               @default(now())
+  updatedAt          DateTime               @updatedAt
 
   @@index([status, arrivalDate])
   @@index([arrivalDate])
@@ -3440,6 +3455,8 @@ model Reservation {
   @@index([roomId, arrivalDate])
   @@index([roomTypeId])
   @@index([status, holdExpiresAt])
+  @@index([rateId])
+  @@index([packageId])
   @@map("reservations")
 }
 
@@ -3464,6 +3481,7 @@ enum ReservationEventType {
   PAYMENT_RECORDED
   PAYMENT_REFUNDED
   TAX_PROFILE_UPDATED
+  WAITLIST_OFFERED
 }
 
 /// Acompañantes de una reserva (el titular vive en `Reservation`).
@@ -3514,6 +3532,7 @@ enum ReservationChargeType {
   ROOM_SERVICE
   EXTRA
   DISCOUNT
+  CANCELLATION
 }
 
 enum CashSessionStatus {
@@ -3639,4 +3658,137 @@ model ReservationTaxProfile {
   updatedAt     DateTime    @updatedAt
 
   @@map("reservation_tax_profiles")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Recepción — Fase 4: tarifas, paquetes, cupos, políticas y lista de espera
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum WaitlistStatus {
+  WAITING
+  OFFERED
+  BOOKED
+  EXPIRED
+  CANCELLED
+}
+
+/// Política de cancelación configurable (no hay ninguna por defecto).
+model CancellationPolicy {
+  id                    String    @id @default(uuid())
+  name                  String    @unique
+  description           String?
+  /// Horas antes de la llegada (00:00 local) hasta las que se cancela sin penalización; null = no reembolsable.
+  freeCancellationHours Int?
+  /// 0..100: parte de lo pagado que se sugiere reembolsar dentro de la ventana.
+  refundPercent         Int       @default(100)
+  penaltyNights         Int       @default(1)
+  noShowNights          Int       @default(1)
+  active                Boolean   @default(true)
+  rates                 Rate[]
+  packages              Package[]
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@map("cancellation_policies")
+}
+
+model Rate {
+  id                   String              @id @default(uuid())
+  name                 String
+  roomTypeId           String
+  roomType             HotelRoomType       @relation(fields: [roomTypeId], references: [id])
+  currency             Currency
+  nightlyRate          Decimal             @db.Decimal(10, 2)
+  /// Tarifa de las noches de viernes y sábado; null = usa la normal.
+  weekendRate          Decimal?            @db.Decimal(10, 2)
+  /// Vigencia por noche, ambos días incluidos.
+  startDate            DateTime            @db.Date
+  endDate              DateTime            @db.Date
+  minNights            Int                 @default(1)
+  priority             Int                 @default(0)
+  cancellationPolicyId String?
+  cancellationPolicy   CancellationPolicy? @relation(fields: [cancellationPolicyId], references: [id])
+  active               Boolean             @default(true)
+  reservations         Reservation[]
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  @@index([roomTypeId, startDate, endDate])
+  @@map("rates")
+}
+
+model Package {
+  id                   String              @id @default(uuid())
+  name                 String
+  description          String?
+  includes             String?
+  roomTypeId           String
+  roomType             HotelRoomType       @relation(fields: [roomTypeId], references: [id])
+  currency             Currency
+  price                Decimal             @db.Decimal(10, 2)
+  nights               Int
+  /// Rango de llegadas válidas.
+  startDate            DateTime            @db.Date
+  endDate              DateTime            @db.Date
+  cancellationPolicyId String?
+  cancellationPolicy   CancellationPolicy? @relation(fields: [cancellationPolicyId], references: [id])
+  active               Boolean             @default(true)
+  reservations         Reservation[]
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  @@index([roomTypeId, startDate, endDate])
+  @@map("packages")
+}
+
+/// Cupo máximo de habitaciones vendibles de un tipo en un rango (si se traslapan varios, manda el menor).
+model RoomTypeQuota {
+  id         String        @id @default(uuid())
+  roomTypeId String
+  roomType   HotelRoomType @relation(fields: [roomTypeId], references: [id], onDelete: Cascade)
+  startDate  DateTime      @db.Date
+  endDate    DateTime      @db.Date
+  maxRooms   Int
+  notes      String?
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+
+  @@index([roomTypeId, startDate, endDate])
+  @@map("room_type_quotas")
+}
+
+model WaitlistEntry {
+  id             String         @id @default(uuid())
+  roomTypeId     String
+  roomType       HotelRoomType  @relation(fields: [roomTypeId], references: [id])
+  arrivalDate    DateTime       @db.Date
+  departureDate  DateTime       @db.Date
+  guestName      String
+  guestPhone     String?
+  guestEmail     String?
+  adults         Int            @default(1)
+  children       Int            @default(0)
+  notes          String?
+  status         WaitlistStatus @default(WAITING)
+  /// Reserva PENDING creada al ofrecer la habitación.
+  reservationId  String?        @unique
+  reservation    Reservation?   @relation(fields: [reservationId], references: [id], onDelete: SetNull)
+  offerExpiresAt DateTime?
+  createdById    String?
+  createdBy      User?          @relation("WaitlistCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  @@index([roomTypeId, status, createdAt])
+  @@map("waitlist_entries")
+}
+
+/// Ajustes de recepción: una sola fila con id "default".
+model ReceptionSettings {
+  id                    String   @id @default("default")
+  occupancyAlertPercent Int      @default(90)
+  waitlistHoldMinutes   Int      @default(10)
+  updatedAt             DateTime @updatedAt
+
+  @@map("reception_settings")
 }

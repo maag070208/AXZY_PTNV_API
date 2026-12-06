@@ -1618,5 +1618,15 @@
     "role": "MANAGER",
     "permission": "reception.refund",
     "scope": "ALL"
+  },
+  {
+    "role": "ADMIN",
+    "permission": "reception.rates",
+    "scope": "ALL"
+  },
+  {
+    "role": "MANAGER",
+    "permission": "reception.rates",
+    "scope": "ALL"
   }
 ]

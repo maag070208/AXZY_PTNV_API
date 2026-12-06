@@ -31,6 +31,8 @@ const plusDays = (dateKey: string, days: number): string =>
 const reservationIds: string[] = [];
 let zoneId: string | null = null;
 let roomTypeId: string | null = null;
+/** Tipo con muchas habitaciones: las reservas "sueltas" por tipo (sin habitación) no lo agotan. */
+let bulkTypeId: string | null = null;
 let roomId: string | null = null;
 const extraRoomIds: string[] = [];
 
@@ -55,6 +57,23 @@ test.beforeAll(async () => {
     },
   });
   roomId = room.id;
+
+  const bulk = await db.hotelRoomType.create({
+    data: { name: `${PREFIX}-BULK`, capacity: 4, active: true },
+  });
+  bulkTypeId = bulk.id;
+  for (let i = 1; i <= 40; i++) {
+    const bulkRoom = await db.hotelRoom.create({
+      data: {
+        zoneId: zone.id,
+        typeId: bulk.id,
+        number: `${PREFIX}-B${i}`,
+        status: "AVAILABLE",
+        active: true,
+      },
+    });
+    extraRoomIds.push(bulkRoom.id);
+  }
 });
 
 test.afterAll(async () => {
@@ -83,7 +102,9 @@ test.afterAll(async () => {
     await db.hotelRoomStatusChange.deleteMany({ where: { roomId: { in: roomIds } } });
     await db.hotelRoom.deleteMany({ where: { id: { in: roomIds } } });
   }
-  if (roomTypeId) await db.hotelRoomType.deleteMany({ where: { id: roomTypeId } });
+  await db.hotelRoomType.deleteMany({
+    where: { id: { in: [roomTypeId, bulkTypeId].filter((id): id is string => !!id) } },
+  });
   if (zoneId) await db.hotelZone.deleteMany({ where: { id: zoneId } });
 });
 
@@ -120,7 +141,7 @@ const createReservation = async (
       children: 1,
       arrivalDate,
       departureDate,
-      roomTypeId,
+      roomTypeId: bulkTypeId,
       nightlyRate,
       channel: "DIRECT",
       notes: PREFIX,
@@ -960,5 +981,444 @@ test.describe("Recepción — cobros, caja y cuenta fase 2 (E2E)", () => {
     expect(table.status()).toBe(200);
     const page = (await table.json()) as { data: Array<{ id: string }>; total: number };
     expect(page.data.some((row) => row.id === sessionId)).toBe(true);
+  });
+});
+
+test.describe("Recepción — tarifas, cupos, políticas y lista de espera fase 4 (E2E)", () => {
+  test.describe.configure({ mode: "serial" });
+
+  let f4TypeId = "";
+  let waitTypeId = "";
+  let waitRoomId = "";
+  const f4RoomIds: string[] = [];
+  const typeIds = (): string[] => [f4TypeId, waitTypeId].filter(Boolean);
+
+  /** Próximo viernes a >= 60 días (las noches de viernes y sábado usan la tarifa de fin de semana). */
+  const nextFriday = (): string => {
+    let key = plusDays(todayKey(), 60);
+    while (new Date(`${key}T00:00:00.000Z`).getUTCDay() !== 5) key = plusDays(key, 1);
+    return key;
+  };
+
+  const makeRate = async (
+    ctx: APIRequestContext,
+    data: Record<string, unknown>
+  ): Promise<{ id: string }> => {
+    const res = await ctx.post("reception/rates", {
+      data: {
+        name: `${PREFIX} Tarifa`,
+        roomTypeId: f4TypeId,
+        currency: "MXN",
+        nightlyRate: 1000,
+        startDate: plusDays(todayKey(), -1),
+        endDate: plusDays(todayKey(), 400),
+        ...data,
+      },
+    });
+    expect(res.status()).toBe(201);
+    return (await res.json()) as { id: string };
+  };
+
+  const makePolicy = async (ctx: APIRequestContext, data: Record<string, unknown>) => {
+    const res = await ctx.post("reception/policies", {
+      data: { name: `${PREFIX} Politica ${++keySeq}`, ...data },
+    });
+    expect(res.status()).toBe(201);
+    return (await res.json()) as { id: string };
+  };
+
+  const book = async (ctx: APIRequestContext, label: string, data: Record<string, unknown>) => {
+    const res = await ctx.post("reception/reservations", {
+      data: {
+        guestName: `${GUEST_PREFIX} ${label} ${RUN}`,
+        adults: 2,
+        roomTypeId: f4TypeId,
+        notes: PREFIX,
+        ...data,
+      },
+    });
+    if (res.status() === 201) reservationIds.push(((await res.json()) as { id: string }).id);
+    return res;
+  };
+
+  test.beforeAll(async () => {
+    const mk = async (name: string, rooms: number): Promise<{ id: string; roomIds: string[] }> => {
+      const type = await db.hotelRoomType.create({ data: { name, capacity: 4, active: true } });
+      const ids: string[] = [];
+      for (let i = 1; i <= rooms; i++) {
+        const room = await db.hotelRoom.create({
+          data: {
+            zoneId: zoneId!,
+            typeId: type.id,
+            number: `${name}-${i}`,
+            status: "AVAILABLE",
+            active: true,
+          },
+        });
+        ids.push(room.id);
+      }
+      return { id: type.id, roomIds: ids };
+    };
+    const f4 = await mk(`${PREFIX}-F4`, 6);
+    f4TypeId = f4.id;
+    f4RoomIds.push(...f4.roomIds);
+    const wait = await mk(`${PREFIX}-W`, 1);
+    waitTypeId = wait.id;
+    waitRoomId = wait.roomIds[0];
+  });
+
+  test.afterAll(async () => {
+    await db.waitlistEntry.deleteMany({ where: { roomTypeId: { in: typeIds() } } });
+    await db.reservation.deleteMany({ where: { roomTypeId: { in: typeIds() } } });
+    await db.rate.deleteMany({ where: { roomTypeId: { in: typeIds() } } });
+    await db.package.deleteMany({ where: { roomTypeId: { in: typeIds() } } });
+    await db.roomTypeQuota.deleteMany({ where: { roomTypeId: { in: typeIds() } } });
+    await db.cancellationPolicy.deleteMany({ where: { name: { startsWith: PREFIX } } });
+    await db.notification.deleteMany({ where: { type: "RECEPTION_WAITLIST", title: { contains: PREFIX } } });
+    await db.hotelRoom.deleteMany({ where: { id: { in: [...f4RoomIds, waitRoomId].filter(Boolean) } } });
+    await db.hotelRoomType.deleteMany({ where: { id: { in: typeIds() } } });
+  });
+
+  test("políticas: permiso, validación 0..100, nombre único y desactivar", async ({ ctxAdmin, ctxEmployee }) => {
+    const denied = await ctxEmployee.post("reception/policies", { data: { name: `${PREFIX} X` } });
+    expect(denied.status()).toBe(403);
+
+    const invalid = await ctxAdmin.post("reception/policies", {
+      data: { name: `${PREFIX} Mala`, refundPercent: 101 },
+    });
+    expect(invalid.status()).toBe(400);
+
+    const policy = await makePolicy(ctxAdmin, { freeCancellationHours: 48, refundPercent: 100 });
+    const dup = await ctxAdmin.post("reception/policies", {
+      data: { name: (await (await ctxAdmin.get("reception/policies?all=1")).json() as Array<{ id: string; name: string }>).find((p) => p.id === policy.id)!.name },
+    });
+    expect(dup.status()).toBe(409);
+    expect((await dup.json()).code).toBe("POLICY_NAME_TAKEN");
+
+    const off = await ctxAdmin.patch(`reception/policies/${policy.id}`, { data: { active: false } });
+    expect(off.status()).toBe(200);
+    const active = (await (await ctxAdmin.get("reception/policies")).json()) as Array<{ id: string }>;
+    expect(active.some((p) => p.id === policy.id)).toBe(false);
+    const all = (await (await ctxAdmin.get("reception/policies?all=1")).json()) as Array<{ id: string }>;
+    expect(all.some((p) => p.id === policy.id)).toBe(true);
+  });
+
+  test("cupo por tipo: agota con 409, la cotización lo refleja y borrar el cupo reabre", async ({ ctxAdmin }) => {
+    const arrival = plusDays(todayKey(), 120);
+    const departure = plusDays(arrival, 2);
+    const quota = await ctxAdmin.post("reception/quotas", {
+      data: { roomTypeId: f4TypeId, startDate: arrival, endDate: arrival, maxRooms: 1 },
+    });
+    expect(quota.status()).toBe(201);
+    const quotaId = ((await quota.json()) as { id: string }).id;
+
+    const first = await book(ctxAdmin, "Cupo1", { arrivalDate: arrival, departureDate: departure, nightlyRate: 500 });
+    expect(first.status()).toBe(201);
+    const firstId = ((await first.json()) as { id: string }).id;
+
+    const second = await book(ctxAdmin, "Cupo2", { arrivalDate: arrival, departureDate: departure, nightlyRate: 500 });
+    expect(second.status()).toBe(409);
+    expect((await second.json()).code).toBe("ROOM_TYPE_SOLD_OUT");
+
+    const q = `roomTypeId=${f4TypeId}&arrivalDate=${arrival}&departureDate=${departure}`;
+    const sold = (await (await ctxAdmin.get(`reception/quote?${q}`)).json()) as {
+      available: boolean;
+      soldOutNight?: string;
+    };
+    expect(sold.available).toBe(false);
+    expect(sold.soldOutNight).toBe(arrival);
+    // Editando la primera reserva no se cuenta a sí misma.
+    const self = (await (await ctxAdmin.get(`reception/quote?${q}&excludeReservationId=${firstId}`)).json()) as {
+      available: boolean;
+    };
+    expect(self.available).toBe(true);
+    const rooms = (await (
+      await ctxAdmin.get(`reception/rooms/available?from=${arrival}&to=${departure}`)
+    ).json()) as Array<{ type: { id: string } }>;
+    expect(rooms.some((r) => r.type.id === f4TypeId)).toBe(false);
+
+    expect((await ctxAdmin.delete(`reception/quotas/${quotaId}`)).status()).toBe(204);
+    const again = await book(ctxAdmin, "Cupo3", { arrivalDate: arrival, departureDate: departure, nightlyRate: 500 });
+    expect(again.status()).toBe(201);
+  });
+
+  test("tarifa de fin de semana, mínimo de noches, paquete y precio bloqueado con pagos", async ({ ctxAdmin }) => {
+    const friday = nextFriday();
+    const monday = plusDays(friday, 3);
+    const rate = await makeRate(ctxAdmin, {
+      name: `${PREFIX} FinDeSemana`,
+      nightlyRate: 1000,
+      weekendRate: 1500,
+      minNights: 2,
+      priority: 5,
+      startDate: friday,
+      endDate: monday,
+    });
+
+    const quote = (await (
+      await ctxAdmin.get(`reception/quote?roomTypeId=${f4TypeId}&arrivalDate=${friday}&departureDate=${monday}`)
+    ).json()) as { available: boolean; rates: Array<{ rateId: string; total: number; nightly: unknown[]; minNightsOk: boolean }> };
+    const listed = quote.rates.find((r) => r.rateId === rate.id);
+    expect(listed?.total).toBe(4000); // vie 1500 + sáb 1500 + dom 1000
+    expect(listed?.nightly).toHaveLength(3);
+
+    const created = await book(ctxAdmin, "Tarifa", { arrivalDate: friday, departureDate: monday, rateId: rate.id, nightlyRate: 1 });
+    expect(created.status()).toBe(201);
+    const body = (await created.json()) as {
+      id: string;
+      totalAmount: number;
+      rate: { id: string } | null;
+      pricing: { nights: unknown[]; source: string } | null;
+    };
+    expect(body.totalAmount).toBe(4000);
+    expect(body.rate?.id).toBe(rate.id);
+    expect(body.pricing?.source).toBe("RATE");
+    expect(body.pricing?.nights).toHaveLength(3);
+
+    const oneNight = await book(ctxAdmin, "MinNoches", {
+      arrivalDate: friday,
+      departureDate: plusDays(friday, 1),
+      rateId: rate.id,
+    });
+    expect(oneNight.status()).toBe(422);
+    expect((await oneNight.json()).code).toBe("RATE_MIN_NIGHTS");
+
+    const outside = await book(ctxAdmin, "FueraVigencia", {
+      arrivalDate: plusDays(friday, 7),
+      departureDate: plusDays(friday, 9),
+      rateId: rate.id,
+    });
+    expect(outside.status()).toBe(422);
+    expect((await outside.json()).code).toBe("RATE_NOT_APPLICABLE");
+
+    const pkg = await ctxAdmin.post("reception/packages", {
+      data: {
+        name: `${PREFIX} Paquete`,
+        roomTypeId: f4TypeId,
+        currency: "MXN",
+        price: 3000,
+        nights: 3,
+        includes: "Desayuno",
+        startDate: friday,
+        endDate: friday,
+      },
+    });
+    expect(pkg.status()).toBe(201);
+    const pkgId = ((await pkg.json()) as { id: string }).id;
+    const both = await book(ctxAdmin, "Ambos", { arrivalDate: friday, departureDate: monday, rateId: rate.id, packageId: pkgId });
+    expect(both.status()).toBe(422);
+    expect((await both.json()).code).toBe("RESERVATION_PRICING_CONFLICT");
+    const wrongNights = await book(ctxAdmin, "NochesMal", { arrivalDate: friday, departureDate: plusDays(friday, 2), packageId: pkgId });
+    expect(wrongNights.status()).toBe(422);
+    expect((await wrongNights.json()).code).toBe("PACKAGE_NOT_APPLICABLE");
+    const withPkg = await book(ctxAdmin, "Paquete", { arrivalDate: friday, departureDate: monday, packageId: pkgId });
+    expect(withPkg.status()).toBe(201);
+    const pkgBody = (await withPkg.json()) as { id: string; totalAmount: number; package: { id: string } | null };
+    expect(pkgBody.totalAmount).toBe(3000);
+    expect(pkgBody.package?.id).toBe(pkgId);
+
+    // Con un cobro, el precio ya no se recalcula al cambiar fechas.
+    const pay = await ctxAdmin.post(`reception/reservations/${body.id}/payments`, {
+      headers: { "Idempotency-Key": newKey("f4-lock") },
+      data: { method: "TRANSFER", amount: 100, currency: "MXN", reference: "E2E" },
+    });
+    expect(pay.status()).toBe(201);
+    const locked = await ctxAdmin.patch(`reception/reservations/${body.id}`, {
+      data: { departureDate: plusDays(friday, 2) },
+    });
+    expect(locked.status()).toBe(409);
+    expect((await locked.json()).code).toBe("RESERVATION_PRICING_LOCKED");
+  });
+
+  test("cancelación: dentro de la ventana sin cargo; fuera, cargo CANCELLATION y reembolso sugerido", async ({
+    ctxAdmin,
+  }) => {
+    const policy = await makePolicy(ctxAdmin, {
+      freeCancellationHours: 48,
+      refundPercent: 100,
+      penaltyNights: 1,
+      noShowNights: 1,
+    });
+    const rate = await makeRate(ctxAdmin, { name: `${PREFIX} ConPolitica`, cancellationPolicyId: policy.id });
+
+    const pay = async (id: string, amount: number) => {
+      const res = await ctxAdmin.post(`reception/reservations/${id}/payments`, {
+        headers: { "Idempotency-Key": newKey("f4-cancel") },
+        data: { method: "TRANSFER", amount, currency: "MXN", reference: "E2E" },
+      });
+      expect(res.status()).toBe(201);
+    };
+    type CancelQuote = { withinFreeWindow: boolean; penaltyAmount: number; refundSuggested: number; policy: { name: string } | null };
+
+    // Dentro de la ventana: llega en 30 días.
+    const far = await book(ctxAdmin, "CancelaLejos", {
+      arrivalDate: plusDays(todayKey(), 30),
+      departureDate: plusDays(todayKey(), 32),
+      rateId: rate.id,
+    });
+    expect(far.status()).toBe(201);
+    const farBody = (await far.json()) as { id: string; cancellationPolicy: { name: string } | null };
+    expect(farBody.cancellationPolicy?.name).toContain("Politica");
+    await pay(farBody.id, 2000);
+    const farQuote = (await (await ctxAdmin.get(`reception/reservations/${farBody.id}/cancellation-quote`)).json()) as CancelQuote;
+    expect(farQuote.withinFreeWindow).toBe(true);
+    expect(farQuote.penaltyAmount).toBe(0);
+    expect(farQuote.refundSuggested).toBe(2000);
+    expect((await ctxAdmin.post(`reception/reservations/${farBody.id}/cancel`, { data: {} })).status()).toBe(200);
+    const farAccount = (await (await ctxAdmin.get(`reception/reservations/${farBody.id}/account`)).json()) as {
+      charges: unknown[];
+    };
+    expect(farAccount.charges).toHaveLength(0);
+
+    // Fuera de la ventana: llega mañana (la ventana de 48 h ya pasó).
+    const near = await book(ctxAdmin, "CancelaCerca", {
+      arrivalDate: plusDays(todayKey(), 1),
+      departureDate: plusDays(todayKey(), 3),
+      rateId: rate.id,
+    });
+    expect(near.status()).toBe(201);
+    const nearId = ((await near.json()) as { id: string }).id;
+    await pay(nearId, 2000);
+    const nearQuote = (await (await ctxAdmin.get(`reception/reservations/${nearId}/cancellation-quote`)).json()) as CancelQuote;
+    expect(nearQuote.withinFreeWindow).toBe(false);
+    expect(nearQuote.penaltyAmount).toBe(1000);
+    expect(nearQuote.refundSuggested).toBe(1000);
+    expect((await ctxAdmin.post(`reception/reservations/${nearId}/cancel`, { data: {} })).status()).toBe(200);
+    const nearAccount = (await (await ctxAdmin.get(`reception/reservations/${nearId}/account`)).json()) as {
+      charges: Array<{ type: string; amount: number }>;
+      totals: { balance: number };
+    };
+    expect(nearAccount.charges.map((c) => [c.type, c.amount])).toEqual([["CANCELLATION", 1000]]);
+    expect(nearAccount.totals.balance).toBe(1000);
+  });
+
+  test("no-show: con política cobra las noches configuradas", async ({ ctxAdmin }) => {
+    const policy = await makePolicy(ctxAdmin, { freeCancellationHours: 24, noShowNights: 1, penaltyNights: 1 });
+    const rate = await makeRate(ctxAdmin, { name: `${PREFIX} NoShow`, cancellationPolicyId: policy.id });
+    const today = todayKey();
+    const created = await book(ctxAdmin, "NoShowPolitica", {
+      arrivalDate: today,
+      departureDate: plusDays(today, 2),
+      rateId: rate.id,
+    });
+    expect(created.status()).toBe(201);
+    const id = ((await created.json()) as { id: string }).id;
+    const res = await ctxAdmin.post(`reception/reservations/${id}/no-show`, { data: {} });
+    expect(res.status()).toBe(200);
+    const account = (await (await ctxAdmin.get(`reception/reservations/${id}/account`)).json()) as {
+      charges: Array<{ type: string; amount: number }>;
+    };
+    expect(account.charges.map((c) => [c.type, c.amount])).toEqual([["NO_SHOW", 1000]]);
+  });
+
+  test("lista de espera: ofrece al liberarse, confirma a BOOKED y cancela", async ({ ctxAdmin }) => {
+    const arrival = plusDays(todayKey(), 200);
+    const departure = plusDays(arrival, 2);
+    const holder = await ctxAdmin.post("reception/reservations", {
+      data: {
+        guestName: `${GUEST_PREFIX} Ocupa ${RUN}`,
+        arrivalDate: arrival,
+        departureDate: departure,
+        roomTypeId: waitTypeId,
+        roomId: waitRoomId,
+        nightlyRate: 700,
+        notes: PREFIX,
+      },
+    });
+    expect(holder.status()).toBe(201);
+    const holderId = ((await holder.json()) as { id: string }).id;
+    reservationIds.push(holderId);
+
+    const full = await ctxAdmin.post("reception/reservations", {
+      data: {
+        guestName: `${GUEST_PREFIX} Otro ${RUN}`,
+        arrivalDate: arrival,
+        departureDate: departure,
+        roomTypeId: waitTypeId,
+        nightlyRate: 700,
+        notes: PREFIX,
+      },
+    });
+    expect(full.status()).toBe(409);
+    expect((await full.json()).code).toBe("ROOM_TYPE_SOLD_OUT");
+
+    const entryRes = await ctxAdmin.post("reception/waitlist", {
+      data: {
+        roomTypeId: waitTypeId,
+        arrivalDate: arrival,
+        departureDate: departure,
+        guestName: `${GUEST_PREFIX} Espera ${RUN}`,
+        guestPhone: "555-111-2222",
+        adults: 2,
+      },
+    });
+    expect(entryRes.status()).toBe(201);
+    const entry = (await entryRes.json()) as { id: string; status: string };
+    expect(entry.status).toBe("WAITING");
+
+    // Se libera el lugar: la entrada pasa a OFFERED con una reserva PENDING apartada.
+    expect((await ctxAdmin.post(`reception/reservations/${holderId}/cancel`, { data: {} })).status()).toBe(200);
+    const offered = (await (
+      await ctxAdmin.post("reception/waitlist/table", { data: { filters: { status: "OFFERED", roomType: waitTypeId } } })
+    ).json()) as { data: Array<{ id: string; status: string; reservation: { id: string; folio: string; status: string } | null; offerExpiresAt: string | null }> };
+    const offer = offered.data.find((e) => e.id === entry.id);
+    expect(offer?.status).toBe("OFFERED");
+    expect(offer?.reservation?.status).toBe("PENDING");
+    expect(offer?.offerExpiresAt).toBeTruthy();
+    reservationIds.push(offer!.reservation!.id);
+
+    // Confirmar la reserva ofrecida cierra la entrada como BOOKED.
+    const confirm = await ctxAdmin.post(`reception/reservations/${offer!.reservation!.id}/confirm`, { data: {} });
+    expect(confirm.status()).toBe(200);
+    const booked = (await (
+      await ctxAdmin.post("reception/waitlist/table", { data: { filters: { status: "BOOKED", guest: "Espera" } } })
+    ).json()) as { data: Array<{ id: string }> };
+    expect(booked.data.some((e) => e.id === entry.id)).toBe(true);
+
+    // Cancelar una entrada en espera; no se puede cancelar dos veces.
+    const other = (await (await ctxAdmin.post("reception/waitlist", {
+      data: {
+        roomTypeId: waitTypeId,
+        arrivalDate: arrival,
+        departureDate: departure,
+        guestName: `${GUEST_PREFIX} Espera2 ${RUN}`,
+      },
+    })).json()) as { id: string };
+    expect((await ctxAdmin.post(`reception/waitlist/${other.id}/cancel`, { data: {} })).status()).toBe(200);
+    const twice = await ctxAdmin.post(`reception/waitlist/${other.id}/cancel`, { data: {} });
+    expect(twice.status()).toBe(409);
+    expect((await twice.json()).code).toBe("WAITLIST_INVALID_STATUS");
+  });
+
+  test("ajustes, pronóstico de ocupación y tablero", async ({ ctxAdmin, ctxEmployee }) => {
+    const settings = (await (await ctxAdmin.get("reception/settings")).json()) as {
+      occupancyAlertPercent: number;
+      waitlistHoldMinutes: number;
+    };
+    expect(settings.occupancyAlertPercent).toBeGreaterThan(0);
+
+    const denied = await ctxEmployee.put("reception/settings", { data: settings });
+    expect(denied.status()).toBe(403);
+    const invalid = await ctxAdmin.put("reception/settings", {
+      data: { occupancyAlertPercent: 0, waitlistHoldMinutes: 10 },
+    });
+    expect(invalid.status()).toBe(400);
+    const saved = await ctxAdmin.put("reception/settings", { data: settings });
+    expect(saved.status()).toBe(200);
+
+    const forecast = (await (await ctxAdmin.get("reception/occupancy-forecast?days=7")).json()) as {
+      threshold: number;
+      days: Array<{ date: string; sold: number; capacity: number; percent: number; alert: boolean }>;
+    };
+    expect(forecast.threshold).toBe(settings.occupancyAlertPercent);
+    expect(forecast.days).toHaveLength(7);
+    expect(forecast.days[0].date).toBe(todayKey());
+
+    const dashboard = (await (await ctxAdmin.get("reception/dashboard")).json()) as {
+      waitlist: { waiting: number; offered: number };
+      occupancyAlert: unknown;
+    };
+    expect(typeof dashboard.waitlist.waiting).toBe("number");
+    expect("occupancyAlert" in dashboard).toBe(true);
   });
 });

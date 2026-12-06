@@ -250,6 +250,15 @@ export const clearReceptionE2E = async (): Promise<number> => {
     await db.hotelRoom.deleteMany({ where: { id: { in: roomIds } } });
   }
 
+  // Tarifas, paquetes, cupos y lista de espera cuelgan de los tipos E2E (FK Restrict): antes que ellos.
+  const e2eTypes = { roomType: { is: { name: { startsWith: E2E_PREFIX } } } };
+  await db.waitlistEntry.deleteMany({ where: e2eTypes });
+  await db.rate.deleteMany({ where: e2eTypes });
+  await db.package.deleteMany({ where: e2eTypes });
+  await db.roomTypeQuota.deleteMany({ where: e2eTypes });
+  await db.cancellationPolicy.deleteMany({ where: { name: { startsWith: E2E_PREFIX } } });
+  await db.notification.deleteMany({ where: { type: "RECEPTION_WAITLIST", title: { contains: E2E_PREFIX } } });
+
   // La zona hija antes que la raíz: el árbol de zonas no cascadea.
   await db.hotelRoomType.deleteMany({ where: { name: { startsWith: E2E_PREFIX } } });
   await db.hotelZone.deleteMany({ where: { name: { startsWith: E2E_PREFIX }, parentId: { not: null } } });

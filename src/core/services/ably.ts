@@ -62,7 +62,8 @@ export type ReservationEventType =
   | "PAYMENT_RECORDED"
   | "PAYMENT_REFUNDED"
   | "CHARGE_ADDED"
-  | "CHARGE_VOIDED";
+  | "CHARGE_VOIDED"
+  | "WAITLIST_OFFERED";
 
 export interface ReservationEvent {
   type: ReservationEventType;

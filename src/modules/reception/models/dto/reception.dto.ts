@@ -1,6 +1,7 @@
 import { z, registry } from "@core/swagger/registry";
 import { TableQuerySchema, paginatedTableResponseSchema } from "@core/swagger/table.dto";
 import { isValidDateKey } from "@core/utils/timezone";
+import { PolicySnapshotSchema, PricingSchema } from "./reception-rates.dto";
 import {
   CASH_SESSION_STATUSES,
   CHARGE_TYPES,
@@ -50,7 +51,10 @@ export const ReservationCreateDto = registry.register(
     roomTypeId: z.string().min(1).nullish(),
     roomId: z.string().min(1).nullish(),
     holdMinutes: z.number().int().min(1).max(120).nullish(),
-    nightlyRate: z.number().min(0).max(9_999_999.99),
+    /** Tarifa manual; se ignora con `rateId`/`packageId` (el precio lo calcula el API). */
+    nightlyRate: z.number().min(0).max(9_999_999.99).optional(),
+    rateId: z.string().min(1).nullish(),
+    packageId: z.string().min(1).nullish(),
     currency: CurrencySchema.optional(),
     channel: ReservationChannelSchema.nullish(),
     notes: z.string().trim().max(1000).nullish(),
@@ -100,7 +104,9 @@ export const WalkInDto = registry.register(
     children: z.number().int().min(0).max(20),
     departureDate: DateKey,
     roomId: z.string().min(1),
-    nightlyRate: z.number().min(0).max(9_999_999.99),
+    nightlyRate: z.number().min(0).max(9_999_999.99).optional(),
+    rateId: z.string().min(1).nullish(),
+    packageId: z.string().min(1).nullish(),
     currency: CurrencySchema.optional(),
     notes: z.string().trim().max(1000).nullish(),
     companions: z.array(CompanionDto).max(40).optional(),
@@ -225,6 +231,10 @@ export const ReservationDetailSchema = registry.register(
     noShowReason: z.string().nullable(),
     guests: z.array(ReservationGuestSchema),
     holdExpiresAt: z.string().nullable(),
+    rate: ReservationTypeRefSchema.nullable(),
+    package: ReservationTypeRefSchema.nullable(),
+    pricing: PricingSchema.nullable(),
+    cancellationPolicy: PolicySnapshotSchema.nullable(),
     updatedAt: z.string(),
   })
 );
@@ -458,6 +468,8 @@ export const ReceptionDashboardSchema = registry.register(
       balanceDue: z.number(),
     }),
     cashSession: CashSessionSummarySchema.nullable(),
+    waitlist: z.object({ waiting: z.number(), offered: z.number() }),
+    occupancyAlert: z.object({ date: z.string(), percent: z.number() }).nullable(),
     arrivals: z.array(ReservationRowSchema),
     departures: z.array(ReservationRowSchema),
     inHouse: z.array(ReservationRowSchema),

@@ -4,6 +4,11 @@
  * `Decimal` y fechas de estancia como día de calendario (`YYYY-MM-DD`).
  */
 
+import type {
+  CancellationPolicySnapshot,
+  ReservationPricing,
+} from "./reception-rates.entity";
+
 export const RESERVATION_STATUSES = [
   "PENDING",
   "CONFIRMED",
@@ -45,6 +50,7 @@ export const CHARGE_TYPES = [
   "ROOM_SERVICE",
   "EXTRA",
   "DISCOUNT",
+  "CANCELLATION",
 ] as const;
 export type ChargeTypeValue = (typeof CHARGE_TYPES)[number];
 
@@ -103,6 +109,12 @@ export interface ReservationDetail extends ReservationRow {
   noShowAt: string | null;
   noShowReason: string | null;
   guests: ReservationGuestRow[];
+  /** Tarifa/paquete con el que se calculó el precio (null = tarifa manual). */
+  rate: ReservationTypeRef | null;
+  package: ReservationTypeRef | null;
+  pricing: ReservationPricing | null;
+  /** Política de cancelación fotografiada al crear la reserva. */
+  cancellationPolicy: CancellationPolicySnapshot | null;
   updatedAt: string;
 }
 
@@ -137,6 +149,7 @@ export const RESERVATION_EVENT_TYPES = [
   "PAYMENT_RECORDED",
   "PAYMENT_REFUNDED",
   "TAX_PROFILE_UPDATED",
+  "WAITLIST_OFFERED",
 ] as const;
 
 export type ReservationEventTypeValue = (typeof RESERVATION_EVENT_TYPES)[number];
@@ -189,6 +202,9 @@ export interface ReceptionDashboard {
   };
   /** Caja abierta del actor, o `null`. */
   cashSession: CashSessionSummary | null;
+  waitlist: { waiting: number; offered: number };
+  /** Primer día de los próximos 7 que pasa el umbral de ocupación, o `null`. */
+  occupancyAlert: { date: string; percent: number } | null;
   arrivals: ReservationRow[];
   departures: ReservationRow[];
   inHouse: ReservationRow[];
@@ -231,7 +247,10 @@ export interface ReservationCreateInput {
   roomId?: string | null;
   /** Apartado en minutos: 1..120. Exige `roomId`. */
   holdMinutes?: number | null;
-  nightlyRate: number;
+  /** Tarifa manual por noche; se ignora con `rateId`/`packageId`. */
+  nightlyRate?: number;
+  rateId?: string | null;
+  packageId?: string | null;
   currency?: CurrencyValue;
   channel?: ReservationChannelValue | null;
   notes?: string | null;
@@ -269,7 +288,9 @@ export interface WalkInInput {
   children: number;
   departureDate: string;
   roomId: string;
-  nightlyRate: number;
+  nightlyRate?: number;
+  rateId?: string | null;
+  packageId?: string | null;
   currency?: CurrencyValue;
   notes?: string | null;
   companions?: CompanionInput[];

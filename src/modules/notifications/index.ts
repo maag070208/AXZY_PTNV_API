@@ -11,6 +11,7 @@ export type {
   NotifyUserDeactivatedInput,
   NotifyDocumentUploadedInput,
   NotifyRecipientSummary,
+  NotifyWaitlistOfferedInput,
 } from "./models/entity/notification.entity";
 
 export const createNotificationsModule = () => {

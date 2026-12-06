@@ -1,4 +1,3 @@
-import { randomInt } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
@@ -48,14 +47,37 @@ import {
   dateKeyOf,
   dateOnly,
   nightsBetween,
-  reservationFolio,
-  totalAmountOf,
 } from "./reservation-rules";
 import { recordReservationEvent } from "./reservation-events";
 import { D, num } from "./money";
-import { balancesOf } from "./reception-account";
+import { balancesOf, loadAccount } from "./reception-account";
 import { currentSummary } from "./cash-session";
 import { addChargeTx, recordPaymentTx } from "./reception-payments.service";
+import {
+  assertTypeAvailable,
+  generatePassCode,
+  lockRoomRow,
+  lockRoomType,
+  nextReservationFolio,
+  occupancyWhere,
+  typeAvailability,
+} from "./reservation-inventory";
+import {
+  assertPricingExclusive,
+  priceManual,
+  priceWithPackage,
+  priceWithRate,
+  resolveStayPricing,
+  type ResolvedPricing,
+} from "./reservation-pricing";
+import { cancellationQuote, nightsCharge, policyOf } from "./cancellation";
+import { WaitlistService } from "./waitlist.service";
+import { ReceptionRatesService } from "./reception-rates.service";
+import type {
+  ReservationPricing,
+  WaitlistInput,
+  WaitlistRow,
+} from "../models/entity/reception-rates.entity";
 
 type Tx = Prisma.TransactionClient;
 
@@ -63,6 +85,8 @@ type Tx = Prisma.TransactionClient;
 const reservationInclude = {
   room: { select: { id: true, number: true, type: { select: { name: true } } } },
   roomType: { select: { id: true, name: true } },
+  rate: { select: { id: true, name: true } },
+  package: { select: { id: true, name: true } },
   createdBy: { select: { id: true, name: true } },
 } as const satisfies Prisma.ReservationInclude;
 
@@ -129,6 +153,10 @@ const toDetail = (reservation: ReservationWithGuests, balance: number): Reservat
   noShowAt: reservation.noShowAt?.toISOString() ?? null,
   noShowReason: reservation.noShowReason,
   guests: reservation.guests.map(toGuest),
+  rate: reservation.rate ? { id: reservation.rate.id, name: reservation.rate.name } : null,
+  package: reservation.package ? { id: reservation.package.id, name: reservation.package.name } : null,
+  pricing: (reservation.pricing as unknown as ReservationPricing | null) ?? null,
+  cancellationPolicy: policyOf(reservation.cancellationPolicy),
   updatedAt: reservation.updatedAt.toISOString(),
 });
 
@@ -154,27 +182,25 @@ const assertEditable = (status: ReservationStatusValue): void => {
   if (!EDITABLE_STATUSES.includes(status)) throw new HttpError(409, "RESERVATION_LOCKED");
 };
 
-/**
- * Reservas que ocupan una habitación en el rango [arrival, departure):
- * las confirmadas y las que están dentro del hotel siempre, y los apartados
- * (`PENDING`) solo mientras su `holdExpiresAt` siga vigente. Es UNA sola regla
- * para el traslape del alta/apartado, el check-in y las habitaciones libres.
- */
-const occupancyWhere = (
-  roomId: string,
-  arrival: Date,
-  departure: Date,
-  excludeId?: string
-): Prisma.ReservationWhereInput => ({
-  roomId,
-  ...(excludeId ? { id: { not: excludeId } } : {}),
-  arrivalDate: { lt: departure },
-  departureDate: { gt: arrival },
-  OR: [
-    { status: { in: ["CONFIRMED", "CHECKED_IN"] } },
-    { status: "PENDING", holdExpiresAt: { gt: new Date() } },
-  ],
+/** ¿La reserva ocupa inventario ahora? (misma semántica que `occupancyWhere`). */
+const occupies = (r: { status: ReservationStatusValue; holdExpiresAt: Date | null }): boolean =>
+  r.status === "CONFIRMED" ||
+  r.status === "CHECKED_IN" ||
+  (r.status === "PENDING" && r.holdExpiresAt !== null && r.holdExpiresAt.getTime() > Date.now());
+
+/** Columnas de precio que se escriben al calcular una estancia. */
+const pricingData = (p: ResolvedPricing) => ({
+  rateId: p.rateId,
+  packageId: p.packageId,
+  currency: p.currency,
+  nightlyRate: p.nightlyRate,
+  totalAmount: p.totalAmount,
+  pricing: p.pricing as unknown as Prisma.InputJsonValue,
 });
+
+/** Fotografía de la política a guardar (o `DbNull` si no hay). */
+const policyData = (p: ResolvedPricing) =>
+  p.policy ? (p.policy as unknown as Prisma.InputJsonValue) : Prisma.DbNull;
 
 /** Evento de Ably con los datos que necesita la pantalla para refrescar y avisar. */
 const eventOf = (reservation: ReservationDetail, actorId: string | null) => ({
@@ -193,7 +219,14 @@ export class ReceptionService {
   /** Último barrido de apartados vencidos (throttle por proceso). */
   private lastSweep = 0;
 
-  constructor(private readonly db: PrismaClient = prismaClient) {}
+  /** Lista de espera (ofrece lo liberado) y tarifas/paquetes/cupos/ajustes de la Fase 4. */
+  readonly waitlist: WaitlistService;
+  readonly rates: ReceptionRatesService;
+
+  constructor(private readonly db: PrismaClient = prismaClient) {
+    this.waitlist = new WaitlistService(db);
+    this.rates = new ReceptionRatesService(db, this.waitlist);
+  }
 
   // ── Reservas ────────────────────────────────────────────────────────────────
 
@@ -277,12 +310,35 @@ export class ReceptionService {
       assertHoldMinutes(holdMinutes);
     }
 
-    const totalAmount = totalAmountOf(input.nightlyRate, nights);
+    assertPricingExclusive(input.rateId, input.packageId);
 
     const detail = await serializable(this.db, async (tx) => {
       const folio = await this.nextFolio(tx);
+      // Candado del tipo ANTES que el de la habitación (mismo orden en todos los flujos).
+      let typeId = input.roomTypeId ?? null;
+      if (!typeId && input.roomId) {
+        const pre = await tx.hotelRoom.findUnique({ where: { id: input.roomId }, select: { typeId: true } });
+        typeId = pre?.typeId ?? null;
+      }
+      if (typeId) await lockRoomType(tx, typeId);
       const room = input.roomId ? await this.lockRoom(tx, input.roomId) : null;
+      if (!input.roomTypeId && room && room.typeId !== typeId) {
+        typeId = room.typeId;
+        await lockRoomType(tx, typeId);
+      }
       if (room) await this.assertRoomFree(tx, room.id, arrival, departure);
+      if (typeId) await assertTypeAvailable(tx, typeId, arrival, departure);
+
+      const priced = await resolveStayPricing(tx, {
+        rateId: input.rateId,
+        packageId: input.packageId,
+        roomTypeId: typeId,
+        arrival,
+        departure,
+        nights,
+        nightlyRate: input.nightlyRate,
+        currency: input.currency,
+      });
 
       const created = await tx.reservation.create({
         data: {
@@ -295,11 +351,10 @@ export class ReceptionService {
           children,
           arrivalDate: arrival,
           departureDate: departure,
-          roomTypeId: input.roomTypeId ?? room?.typeId ?? null,
+          roomTypeId: typeId,
           roomId: room?.id ?? null,
-          nightlyRate: input.nightlyRate,
-          totalAmount,
-          currency: input.currency ?? "MXN",
+          ...pricingData(priced),
+          cancellationPolicy: policyData(priced),
           status: holdMinutes != null ? "PENDING" : "CONFIRMED",
           holdExpiresAt:
             holdMinutes != null ? new Date(Date.now() + holdMinutes * 60_000) : null,
@@ -348,13 +403,56 @@ export class ReceptionService {
     const roomType = roomTypeId ? await this.roomTypeOrThrow(roomTypeId) : null;
     assertGuests(adults, children, roomType?.capacity);
 
-    const nightlyRate = input.nightlyRate ?? Number(existing.nightlyRate);
-    const totalAmount = totalAmountOf(nightlyRate, nights);
-    const currency = input.currency ?? existing.currency;
+    assertPricingExclusive(input.rateId, input.packageId);
+    // Con tarifa/paquete el precio lo calcula el API: el `nightlyRate` del cuerpo se ignora.
+    const pricingGiven = input.rateId !== undefined || input.packageId !== undefined;
+    const targetRateId = pricingGiven ? (input.rateId ?? null) : existing.rateId;
+    const targetPackageId = pricingGiven ? (input.packageId ?? null) : existing.packageId;
+    const tied = targetRateId !== null || targetPackageId !== null;
+    const sourceChanged =
+      targetRateId !== existing.rateId || targetPackageId !== existing.packageId;
+    const datesChanged =
+      arrivalKey !== dateKeyOf(existing.arrivalDate) ||
+      departureKey !== dateKeyOf(existing.departureDate);
+    const typeChanged = (roomTypeId ?? null) !== existing.roomTypeId;
+    const moved = datesChanged || typeChanged;
 
     const detail = await serializable(this.db, async (tx) => {
+      // Misma regla de disponibilidad por tipo que el alta: solo si la reserva ocupa y cambió tipo/fechas.
+      if (roomTypeId && occupies(existing) && moved) {
+        await lockRoomType(tx, roomTypeId);
+        await assertTypeAvailable(tx, roomTypeId, arrival, departure, id);
+      }
+
+      // Precio: `null` = sin cambios (tarifa/paquete que sigue aplicando a las mismas fechas).
+      let priced: ResolvedPricing | null = null;
+      let policyWrite: ResolvedPricing["policy"] | undefined;
+      if (tied) {
+        if (sourceChanged || moved) {
+          await this.assertPricingUnlocked(tx, id);
+          const args = { roomTypeId: roomTypeId ?? null, arrival, departure, nights };
+          priced = targetRateId
+            ? await priceWithRate(tx, { ...args, rateId: targetRateId })
+            : await priceWithPackage(tx, { ...args, packageId: targetPackageId! });
+          // La política solo se vuelve a fotografiar si cambió la tarifa/paquete.
+          if (sourceChanged) policyWrite = priced.policy;
+        }
+      } else {
+        if (sourceChanged) {
+          await this.assertPricingUnlocked(tx, id);
+          policyWrite = null;
+        }
+        priced = priceManual({
+          nightlyRate: input.nightlyRate ?? Number(existing.nightlyRate),
+          currency: input.currency ?? existing.currency,
+          arrival,
+          departure,
+          nights,
+        });
+      }
+
       // Con cobros o cargos la moneda queda fija: los abonos ya se convirtieron a ella.
-      if (currency !== existing.currency) {
+      if (priced && priced.currency !== existing.currency) {
         const [payments, charges] = await Promise.all([
           tx.reservationPayment.count({ where: { reservationId: id } }),
           tx.reservationCharge.count({ where: { reservationId: id } }),
@@ -363,7 +461,7 @@ export class ReceptionService {
       }
       // Si la reserva ya tiene habitación y cambian las fechas, el traslape se
       // vuelve a revisar: mover la estancia no puede pisar otra reserva.
-      if (existing.roomId && (arrivalKey !== dateKeyOf(existing.arrivalDate) || departureKey !== dateKeyOf(existing.departureDate))) {
+      if (existing.roomId && datesChanged) {
         await this.assertRoomFree(tx, existing.roomId, arrival, departure, id);
       }
       const updated = await tx.reservation.update({
@@ -383,9 +481,15 @@ export class ReceptionService {
           arrivalDate: arrival,
           departureDate: departure,
           roomTypeId: roomTypeId ?? null,
-          nightlyRate,
-          totalAmount,
-          currency,
+          ...(priced ? pricingData(priced) : {}),
+          ...(policyWrite !== undefined
+            ? {
+                cancellationPolicy:
+                  policyWrite === null
+                    ? Prisma.DbNull
+                    : (policyWrite as unknown as Prisma.InputJsonValue),
+              }
+            : {}),
           channel: input.channel !== undefined ? input.channel : existing.channel,
           notes: input.notes !== undefined ? input.notes : existing.notes,
         },
@@ -401,6 +505,8 @@ export class ReceptionService {
     });
 
     void broadcastReservationEvent({ type: "UPDATED", ...eventOf(detail, actorId) });
+    // Cambiar de tipo o acortar/mover fechas libera inventario del tipo anterior.
+    if (occupies(existing) && moved) await this.waitlist.afterRelease([existing.roomTypeId]);
     return detail;
   }
 
@@ -421,6 +527,10 @@ export class ReceptionService {
       if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       if (reservation.status !== "PENDING") throw new HttpError(409, "RESERVATION_LOCKED");
 
+      // Candado del tipo (el de la reserva o, si no tiene, el de la habitación) antes que el de la habitación.
+      const pre = await tx.hotelRoom.findUnique({ where: { id: input.roomId }, select: { typeId: true } });
+      const typeId = reservation.roomTypeId ?? pre?.typeId ?? null;
+      if (typeId) await lockRoomType(tx, typeId);
       const room = await this.lockRoom(tx, input.roomId);
       await this.assertRoomFree(
         tx,
@@ -429,6 +539,9 @@ export class ReceptionService {
         reservation.departureDate,
         reservation.id
       );
+      if (typeId) {
+        await assertTypeAvailable(tx, typeId, reservation.arrivalDate, reservation.departureDate, reservation.id);
+      }
 
       const updated = await tx.reservation.update({
         where: { id },
@@ -459,11 +572,21 @@ export class ReceptionService {
       if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       if (reservation.status !== "PENDING") throw new HttpError(409, "RESERVATION_LOCKED");
 
-      // El apartado pudo vencer: si otra reserva ya tomó la habitación, no se confirma.
+      // El apartado pudo vencer: si otra reserva ya tomó la habitación o el tipo se agotó, no se confirma.
+      if (reservation.roomTypeId) await lockRoomType(tx, reservation.roomTypeId);
       if (reservation.roomId) {
         await this.assertRoomFree(
           tx,
           reservation.roomId,
+          reservation.arrivalDate,
+          reservation.departureDate,
+          reservation.id
+        );
+      }
+      if (reservation.roomTypeId) {
+        await assertTypeAvailable(
+          tx,
+          reservation.roomTypeId,
           reservation.arrivalDate,
           reservation.departureDate,
           reservation.id
@@ -474,6 +597,11 @@ export class ReceptionService {
         where: { id },
         data: { status: "CONFIRMED", holdExpiresAt: null },
         include: detailInclude,
+      });
+      // Si venía de una oferta de la lista de espera, la entrada queda reservada.
+      await tx.waitlistEntry.updateMany({
+        where: { reservationId: id, status: "OFFERED" },
+        data: { status: "BOOKED" },
       });
       await recordReservationEvent(tx, { reservationId: id, type: "CONFIRMED", actorId });
       return detailOf(tx, updated);
@@ -604,10 +732,36 @@ export class ReceptionService {
     input: ReservationCancelInput,
     actorId: string
   ): Promise<ReservationDetail> {
-    const detail = await serializable(this.db, async (tx) => {
+    const { detail, roomTypeId } = await serializable(this.db, async (tx) => {
       const existing = await tx.reservation.findUnique({ where: { id } });
       if (!existing) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       assertEditable(existing.status);
+
+      // Con política fotografiada, la penalización se carga a la cuenta en esta misma
+      // transacción y ANTES del cambio de estado (una reserva cancelada ya no admite cargos).
+      const account = await loadAccount(tx, id);
+      const quote = cancellationQuote(
+        {
+          policy: policyOf(existing.cancellationPolicy),
+          arrivalDate: existing.arrivalDate,
+          departureDate: existing.departureDate,
+          totalAmount: D(existing.totalAmount),
+          currency: existing.currency,
+          paidNet: D(account.totals.paid).minus(account.totals.refunded),
+        },
+        new Date()
+      );
+      if (quote.policy && quote.penaltyAmount > 0) {
+        await addChargeTx(tx, {
+          reservationId: id,
+          input: {
+            type: "CANCELLATION",
+            description: `Penalización por cancelación (${quote.policy.name})`,
+            unitAmount: quote.penaltyAmount,
+          },
+          actorId,
+        });
+      }
 
       const updated = await tx.reservation.update({
         where: { id },
@@ -623,11 +777,17 @@ export class ReceptionService {
         reservationId: id,
         type: "CANCELLED",
         actorId,
-        detail: { reason: input.reason ?? null },
+        detail: {
+          reason: input.reason ?? null,
+          penalty: quote.penaltyAmount,
+          policy: quote.policy?.name ?? null,
+        },
       });
-      return detailOf(tx, updated);
+      return { detail: await detailOf(tx, updated), roomTypeId: existing.roomTypeId };
     });
     void broadcastReservationEvent({ type: "CANCELLED", ...eventOf(detail, actorId) });
+    // Se liberó inventario: la lista de espera se atiende después del commit (best-effort).
+    await this.waitlist.afterRelease([roomTypeId]);
     return detail;
   }
 
@@ -662,13 +822,28 @@ export class ReceptionService {
     if (companions.length > maxCompanions(input.adults, input.children)) {
       throw new HttpError(422, "RESERVATION_GUESTS_EXCEEDED");
     }
-    const totalAmount = totalAmountOf(input.nightlyRate, nights);
+    assertPricingExclusive(input.rateId, input.packageId);
 
     const detail = await serializable(this.db, async (tx) => {
       const folio = await this.nextFolio(tx);
+      // Candado del tipo antes que el de la habitación.
+      const pre = await tx.hotelRoom.findUnique({ where: { id: input.roomId }, select: { typeId: true } });
+      if (pre) await lockRoomType(tx, pre.typeId);
       const room = await this.lockRoom(tx, input.roomId);
+      if (room.typeId !== pre?.typeId) await lockRoomType(tx, room.typeId);
       await this.assertRoomFree(tx, room.id, arrival, departure);
       if (room.status !== "AVAILABLE") throw new HttpError(409, "ROOM_NOT_AVAILABLE");
+      await assertTypeAvailable(tx, room.typeId, arrival, departure);
+      const priced = await resolveStayPricing(tx, {
+        rateId: input.rateId,
+        packageId: input.packageId,
+        roomTypeId: room.typeId,
+        arrival,
+        departure,
+        nights,
+        nightlyRate: input.nightlyRate,
+        currency: input.currency,
+      });
 
       const created = await tx.reservation.create({
         data: {
@@ -683,9 +858,8 @@ export class ReceptionService {
           departureDate: departure,
           roomTypeId: room.typeId,
           roomId: room.id,
-          nightlyRate: input.nightlyRate,
-          totalAmount,
-          currency: input.currency ?? "MXN",
+          ...pricingData(priced),
+          cancellationPolicy: policyData(priced),
           status: "CHECKED_IN",
           checkedInAt: new Date(),
           channel: "WALK_IN",
@@ -812,7 +986,7 @@ export class ReceptionService {
   /** No-show: solo PENDING/CONFIRMED que ya debieron llegar; libera la habitación. */
   async noShow(id: string, input: NoShowInput, actorId: string): Promise<ReservationDetail> {
     const today = dateOnly(localDateKey(new Date(), resolveTimezone()));
-    const detail = await serializable(this.db, async (tx) => {
+    const { detail, roomTypeId } = await serializable(this.db, async (tx) => {
       const reservation = await tx.reservation.findUnique({ where: { id } });
       if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       if (!EDITABLE_STATUSES.includes(reservation.status)) {
@@ -820,6 +994,26 @@ export class ReceptionService {
       }
       if (reservation.arrivalDate.getTime() > today.getTime()) {
         throw new HttpError(422, "RESERVATION_NOT_DUE");
+      }
+      // Con política (noShowNights > 0) el no-show cobra esas noches al promedio, en la misma transacción.
+      const policy = policyOf(reservation.cancellationPolicy);
+      const noShowAmount = policy
+        ? nightsCharge(
+            policy.noShowNights,
+            D(reservation.totalAmount),
+            nightsBetween(reservation.arrivalDate, reservation.departureDate)
+          )
+        : D(0);
+      if (policy && noShowAmount.greaterThan(0)) {
+        await addChargeTx(tx, {
+          reservationId: id,
+          input: {
+            type: "NO_SHOW",
+            description: `No-show (${policy.name})`,
+            unitAmount: num(noShowAmount),
+          },
+          actorId,
+        });
       }
       const updated = await tx.reservation.update({
         where: { id },
@@ -835,11 +1029,12 @@ export class ReceptionService {
         reservationId: id,
         type: "NO_SHOW",
         actorId,
-        detail: { reason: input.reason ?? null },
+        detail: { reason: input.reason ?? null, charge: num(noShowAmount) },
       });
-      return detailOf(tx, updated);
+      return { detail: await detailOf(tx, updated), roomTypeId: reservation.roomTypeId };
     });
     void broadcastReservationEvent({ type: "NO_SHOW", ...eventOf(detail, actorId) });
+    await this.waitlist.afterRelease([roomTypeId]);
     return detail;
   }
 
@@ -849,13 +1044,19 @@ export class ReceptionService {
    * CLEANING con tarea CHECKOUT y la nueva a OCCUPIED.
    */
   async moveRoom(id: string, input: MoveRoomInput, actorId: string): Promise<ReservationDetail> {
-    const detail = await serializable(this.db, async (tx) => {
+    const { detail, releasedTypeId } = await serializable(this.db, async (tx) => {
       const reservation = await tx.reservation.findUnique({ where: { id } });
       if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       if (!ACTIVE_STATUSES.includes(reservation.status)) {
         throw new HttpError(409, "RESERVATION_INVALID_STATUS");
       }
       if (reservation.roomId === input.roomId) throw new HttpError(422, "SAME_ROOM");
+
+      // Cambiar de tipo con la reserva ocupando exige lugar en el tipo nuevo (candado del tipo antes que los de habitación).
+      const pre = await tx.hotelRoom.findUnique({ where: { id: input.roomId }, select: { typeId: true } });
+      const typeChanged =
+        pre !== null && occupies(reservation) && pre.typeId !== reservation.roomTypeId;
+      if (typeChanged) await lockRoomType(tx, pre.typeId);
 
       const locked = await this.lockRoomsOrdered(
         tx,
@@ -864,6 +1065,9 @@ export class ReceptionService {
       );
       const target = locked.get(input.roomId)!;
       const previous = reservation.roomId ? (locked.get(reservation.roomId) ?? null) : null;
+      if (typeChanged && target.typeId === pre.typeId) {
+        await assertTypeAvailable(tx, target.typeId, reservation.arrivalDate, reservation.departureDate, reservation.id);
+      }
 
       await this.assertRoomFree(
         tx,
@@ -941,9 +1145,13 @@ export class ReceptionService {
           reason: input.reason ?? null,
         },
       });
-      return detailOf(tx, updated);
+      return {
+        detail: await detailOf(tx, updated),
+        releasedTypeId: typeChanged ? reservation.roomTypeId : null,
+      };
     });
     void broadcastReservationEvent({ type: "ROOM_MOVED", ...eventOf(detail, actorId) });
+    await this.waitlist.afterRelease([releasedTypeId]);
     return detail;
   }
 
@@ -1211,12 +1419,15 @@ export class ReceptionService {
         }),
       ]);
 
-    const [arrivalRows, departureRows, inHouseRows, cashSession] = await Promise.all([
+    const [arrivalRows, departureRows, inHouseRows, cashSession, waitlist, forecast] = await Promise.all([
       rowsOf(this.db, arrivals),
       rowsOf(this.db, departures),
       rowsOf(this.db, inHouse),
       currentSummary(this.db, actorId),
+      this.waitlist.counts(),
+      this.rates.occupancyForecast(7),
     ]);
+    const alertDay = forecast.days.find((d) => d.alert);
 
     return {
       date,
@@ -1232,6 +1443,8 @@ export class ReceptionService {
         balanceDue: inHouseRows.filter((r) => r.balance > 0).length,
       },
       cashSession,
+      waitlist,
+      occupancyAlert: alertDay ? { date: alertDay.date, percent: alertDay.percent } : null,
       arrivals: arrivalRows,
       departures: departureRows,
       inHouse: inHouseRows,
@@ -1307,7 +1520,19 @@ export class ReceptionService {
       },
     });
 
-    return rooms.map((room) => ({
+    // Misma regla de disponibilidad por tipo que el alta: un tipo agotado (o sin cupo) no ofrece habitaciones.
+    let sellable = rooms;
+    if (fromDate && toDate) {
+      const open = new Map<string, boolean>();
+      for (const room of rooms) {
+        if (open.has(room.type.id)) continue;
+        const availability = await typeAvailability(this.db, room.type.id, fromDate, toDate);
+        open.set(room.type.id, availability.available);
+      }
+      sellable = rooms.filter((room) => open.get(room.type.id));
+    }
+
+    return sellable.map((room) => ({
       id: room.id,
       number: room.number,
       type: { id: room.type.id, name: room.type.name },
@@ -1316,17 +1541,26 @@ export class ReceptionService {
     }));
   }
 
+  // ── Lista de espera (con barrido previo de apartados vencidos) ─────────────
+
+  async waitlistTable(params: ITDataTableFetchParams): Promise<ITDataTableResponse<WaitlistRow>> {
+    await this.sweepExpiredHolds();
+    return this.waitlist.table(params);
+  }
+
+  createWaitlist(input: WaitlistInput, actorId: string): Promise<WaitlistRow> {
+    return this.waitlist.create(input, actorId);
+  }
+
+  cancelWaitlist(id: string, actorId: string): Promise<WaitlistRow> {
+    return this.waitlist.cancel(id, actorId);
+  }
+
   // ── Internos ────────────────────────────────────────────────────────────────
 
   /** Toma el candado de la habitación (evita dos apartados simultáneos). */
-  private async lockRoom(tx: Tx, roomId: string, requireActive = true) {
-    await tx.$queryRaw`SELECT "id" FROM "hotel_rooms" WHERE "id" = ${roomId} FOR UPDATE`;
-    const room = await tx.hotelRoom.findUnique({
-      where: { id: roomId },
-      select: { id: true, number: true, typeId: true, active: true, status: true },
-    });
-    if (!room || (requireActive && !room.active)) throw new HttpError(404, "ROOM_NOT_FOUND");
-    return room;
+  private lockRoom(tx: Tx, roomId: string, requireActive = true) {
+    return lockRoomRow(tx, roomId, requireActive);
   }
 
   /**
@@ -1342,16 +1576,8 @@ export class ReceptionService {
   }
 
   /** Código de pase de 6 dígitos que no usa ninguna otra reserva. */
-  private async generatePassCode(tx: Tx): Promise<string> {
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
-      const taken = await tx.reservation.findUnique({
-        where: { passCode: code },
-        select: { id: true },
-      });
-      if (!taken) return code;
-    }
-    throw new HttpError(409, "CONCURRENT_UPDATE");
+  private generatePassCode(tx: Tx): Promise<string> {
+    return generatePassCode(tx);
   }
 
   /**
@@ -1368,6 +1594,12 @@ export class ReceptionService {
     });
     if (open) return;
     await openCleaningTask(tx, room, "CHECKOUT", (r) => inspectionRequiredIn(tx, r));
+  }
+
+  /** El precio de una reserva con cobros ya no se recalcula: 409 `RESERVATION_PRICING_LOCKED`. */
+  private async assertPricingUnlocked(tx: Tx, reservationId: string): Promise<void> {
+    const payments = await tx.reservationPayment.count({ where: { reservationId } });
+    if (payments > 0) throw new HttpError(409, "RESERVATION_PRICING_LOCKED");
   }
 
   /** Detalle sin barrido (para respuestas tras una escritura). */
@@ -1411,6 +1643,7 @@ export class ReceptionService {
     });
     if (expired.length === 0) return;
 
+    const releasedTypes: Array<string | null> = [];
     for (const reservation of expired) {
       // El cambio de estado y su evento van en la misma transacción.
       const changed = await this.db.$transaction(async (tx) => {
@@ -1427,6 +1660,7 @@ export class ReceptionService {
         return true;
       });
       if (!changed) continue;
+      releasedTypes.push(reservation.roomTypeId);
       void broadcastReservationEvent({
         type: "EXPIRED",
         actorId: null,
@@ -1440,6 +1674,8 @@ export class ReceptionService {
         departureDate: dateKeyOf(reservation.departureDate),
       });
     }
+    // Un apartado vencido libera inventario: se concilian las ofertas caídas y se ofrece al siguiente.
+    await this.waitlist.afterRelease(releasedTypes);
   }
 
   private async roomTypeOrThrow(id: string) {
@@ -1454,14 +1690,7 @@ export class ReceptionService {
   }
 
   /** Folio `PN-00001`: incremento atómico en `document_sequences` (tipo RESERVATION, año local). */
-  private async nextFolio(tx: Tx): Promise<string> {
-    const year = Number(localDateKey(new Date(), resolveTimezone()).slice(0, 4));
-    const rows = await tx.$queryRaw<Array<{ last: number }>>`
-      INSERT INTO document_sequences ("type", "year", "last", "updatedAt")
-      VALUES ('RESERVATION', ${year}, 1, now())
-      ON CONFLICT ("type", "year") DO UPDATE SET "last" = document_sequences."last" + 1, "updatedAt" = now()
-      RETURNING "last"
-    `;
-    return reservationFolio(Number(rows[0]?.last ?? 1));
+  private nextFolio(tx: Tx): Promise<string> {
+    return nextReservationFolio(tx);
   }
 }

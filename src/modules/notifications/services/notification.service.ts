@@ -1,13 +1,15 @@
 import { prismaClient } from "@core/config/database";
 import { broadcastToUser } from "@core/services/ably";
-import { label, systemLanguage, t } from "@core/i18n";
+import { formatDateTime, label, systemLanguage, t } from "@core/i18n";
 import { enqueueEmail } from "@core/services/email-queue";
-import { rosterAlertEmail } from "@core/services/email-templates";
+import { rosterAlertEmail, waitlistOfferEmail } from "@core/services/email-templates";
+import { getMatrix } from "@core/permissions";
 import type {
   CreateNotificationInput,
   NotifyDocumentUploadedInput,
   NotifyRecipientSummary,
   NotifyRosterAlertInput,
+  NotifyWaitlistOfferedInput,
   NotifyUserCreatedInput,
   NotifyUserDeactivatedInput,
   NotificationPort,
@@ -294,6 +296,69 @@ export class NotificationService implements NotificationPort {
         html,
         action: "time_clock.roster",
         entityType: "TimeClockRosterRun",
+      });
+    }
+    return { count: recipients.length, recipientIds: recipients.map((r) => r.id) };
+  }
+
+  /**
+   * Lista de espera de recepción: se ofreció una habitación. Campanita para los
+   * usuarios con `reception.manage` y, si el huésped dejó correo, aviso por la
+   * cola de correo. Best-effort: el llamador lo envuelve en try/catch.
+   */
+  async notifyWaitlistOffered(input: NotifyWaitlistOfferedInput): Promise<NotifyRecipientSummary> {
+    const matrix = getMatrix();
+    const roles = Object.keys(matrix).filter((role) => {
+      const scope = matrix[role]?.["reception.manage"];
+      return scope !== undefined && scope !== "NONE";
+    });
+    const recipients =
+      roles.length === 0
+        ? []
+        : await this.db.user.findMany({
+            where: {
+              active: true,
+              OR: [{ role: { in: roles } }, { extraRoles: { some: { role: { in: roles } } } }],
+            },
+            select: { id: true },
+          });
+
+    const lng = await systemLanguage();
+    const expires = formatDateTime(input.expiresAt, lng);
+    const title = t("notifications.waitlistOffered", { roomType: input.roomType, guest: input.guestName }, lng);
+    const detail = t(
+      "notifications.waitlistOfferedDetail",
+      { arrival: input.arrivalDate, departure: input.departureDate, expires },
+      lng
+    );
+
+    await this.createManyNotifications(
+      recipients.map((r) => ({ userId: r.id, type: "RECEPTION_WAITLIST", title, detail }))
+    );
+    for (const r of recipients) {
+      broadcastToUser(r.id, {
+        type: "RECEPTION_WAITLIST",
+        title,
+        detail,
+        createdAt: new Date().toISOString(),
+      }).catch(() => {});
+    }
+
+    if (input.guestEmail) {
+      const { subject, html } = waitlistOfferEmail({
+        language: lng,
+        roomType: input.roomType,
+        arrival: input.arrivalDate,
+        departure: input.departureDate,
+        expiresAt: input.expiresAt,
+      });
+      void enqueueEmail({
+        to: input.guestEmail,
+        subject,
+        html,
+        action: "reception.waitlist",
+        entityType: "Reservation",
+        entityId: input.reservationId,
       });
     }
     return { count: recipients.length, recipientIds: recipients.map((r) => r.id) };

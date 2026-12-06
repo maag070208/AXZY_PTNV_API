@@ -22,6 +22,20 @@ import {
   ReservationHoldDto,
   ReservationUpdateDto,
 } from "../models/dto/reception.dto";
+import {
+  PackageCreateDto,
+  PackageUpdateDto,
+  PolicyCreateDto,
+  PolicyUpdateDto,
+  QuoteQuerySchema,
+  QuotaCreateDto,
+  QuotaUpdateDto,
+  RateCreateDto,
+  RateUpdateDto,
+  SettingsDto,
+  WaitlistCreateDto,
+} from "../models/dto/reception-rates.dto";
+import { z } from "@core/swagger/registry";
 import type { ReceptionService } from "../services/reception.service";
 import type { ReceptionPaymentsService } from "../services/reception-payments.service";
 
@@ -199,5 +213,111 @@ export class ReceptionController {
 
   cashDetail = async (req: Request, res: Response): Promise<void> => {
     res.json(await this.payments.sessionDetail(req.params.id));
+  };
+
+  // ── Tarifas, paquetes, cupos, políticas y ajustes (Fase 4) ─────────────────
+
+  listPolicies = async (req: Request, res: Response): Promise<void> => {
+    const all = req.query.all === "1" || req.query.all === "true";
+    res.json(await this.service.rates.listPolicies(all));
+  };
+
+  createPolicy = async (req: Request, res: Response): Promise<void> => {
+    res.status(201).json(await this.service.rates.createPolicy(PolicyCreateDto.parse(req.body)));
+  };
+
+  updatePolicy = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.rates.updatePolicy(req.params.id, PolicyUpdateDto.parse(req.body)));
+  };
+
+  ratesTable = async (req: Request, res: Response): Promise<void> => {
+    const params = parseTableParams(req.body);
+    const { data, total } = await this.service.rates.ratesTable(params);
+    res.json(paginatedTable(params, data, total));
+  };
+
+  getRate = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.rates.getRate(req.params.id));
+  };
+
+  createRate = async (req: Request, res: Response): Promise<void> => {
+    res.status(201).json(await this.service.rates.createRate(RateCreateDto.parse(req.body)));
+  };
+
+  updateRate = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.rates.updateRate(req.params.id, RateUpdateDto.parse(req.body)));
+  };
+
+  packagesTable = async (req: Request, res: Response): Promise<void> => {
+    const params = parseTableParams(req.body);
+    const { data, total } = await this.service.rates.packagesTable(params);
+    res.json(paginatedTable(params, data, total));
+  };
+
+  getPackage = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.rates.getPackage(req.params.id));
+  };
+
+  createPackage = async (req: Request, res: Response): Promise<void> => {
+    res.status(201).json(await this.service.rates.createPackage(PackageCreateDto.parse(req.body)));
+  };
+
+  updatePackage = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.rates.updatePackage(req.params.id, PackageUpdateDto.parse(req.body)));
+  };
+
+  listQuotas = async (req: Request, res: Response): Promise<void> => {
+    const roomTypeId = typeof req.query.roomTypeId === "string" && req.query.roomTypeId !== "" ? req.query.roomTypeId : null;
+    res.json(await this.service.rates.listQuotas(roomTypeId));
+  };
+
+  createQuota = async (req: Request, res: Response): Promise<void> => {
+    res.status(201).json(await this.service.rates.createQuota(QuotaCreateDto.parse(req.body)));
+  };
+
+  updateQuota = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.rates.updateQuota(req.params.id, QuotaUpdateDto.parse(req.body)));
+  };
+
+  deleteQuota = async (req: Request, res: Response): Promise<void> => {
+    await this.service.rates.deleteQuota(req.params.id);
+    res.status(204).send();
+  };
+
+  getSettings = async (_req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.rates.getSettings());
+  };
+
+  updateSettings = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.rates.updateSettings(SettingsDto.parse(req.body)));
+  };
+
+  quote = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.rates.quote(QuoteQuerySchema.parse(req.query)));
+  };
+
+  cancellationQuote = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.rates.reservationCancellationQuote(req.params.id));
+  };
+
+  occupancyForecast = async (req: Request, res: Response): Promise<void> => {
+    const { days } = z
+      .object({ days: z.coerce.number().int().min(1).max(60).default(7) })
+      .parse(req.query);
+    res.json(await this.service.rates.occupancyForecast(days));
+  };
+
+  waitlistTable = async (req: Request, res: Response): Promise<void> => {
+    const params = parseTableParams(req.body);
+    const { data, total } = await this.service.waitlistTable(params);
+    res.json(paginatedTable(params, data, total));
+  };
+
+  createWaitlist = async (req: Request, res: Response): Promise<void> => {
+    res.status(201).json(await this.service.createWaitlist(WaitlistCreateDto.parse(req.body), actorId(req)));
+  };
+
+  cancelWaitlist = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.cancelWaitlist(req.params.id, actorId(req)));
   };
 }

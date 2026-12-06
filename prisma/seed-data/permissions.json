@@ -1328,5 +1328,16 @@
     ],
     "sensitive": true,
     "sortOrder": 1045
+  },
+  {
+    "key": "reception.rates",
+    "module": "Recepción",
+    "name": "Tarifas y políticas",
+    "description": "Administrar tarifas, paquetes, cupos por tipo, políticas de cancelación y ajustes de recepción",
+    "scopes": [
+      "ALL"
+    ],
+    "sensitive": false,
+    "sortOrder": 1046
   }
 ]
