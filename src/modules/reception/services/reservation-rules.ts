@@ -13,10 +13,6 @@ export const dateKeyOf = (value: Date): string => value.toISOString().slice(0, 1
 export const nightsBetween = (arrival: Date, departure: Date): number =>
   Math.round((departure.getTime() - arrival.getTime()) / DAY_MS);
 
-/** Total de la estancia: noches × tarifa por noche, redondeado a centavos. */
-export const totalAmountOf = (nightlyRate: number, nights: number): number =>
-  Math.round(nightlyRate * nights * 100) / 100;
-
 /**
  * Regla del contrato: `departureDate > arrivalDate` y la estancia no puede
  * pasar de 60 noches. Devuelve las noches (nunca 0) o 422.

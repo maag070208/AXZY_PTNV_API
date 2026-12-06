@@ -234,11 +234,11 @@ export class ReceptionController {
   };
 
   createPolicy = async (req: Request, res: Response): Promise<void> => {
-    res.status(201).json(await this.service.rates.createPolicy(PolicyCreateDto.parse(req.body)));
+    res.status(201).json(await this.service.rates.createPolicy(PolicyCreateDto.parse(req.body), actorId(req)));
   };
 
   updatePolicy = async (req: Request, res: Response): Promise<void> => {
-    res.json(await this.service.rates.updatePolicy(req.params.id, PolicyUpdateDto.parse(req.body)));
+    res.json(await this.service.rates.updatePolicy(req.params.id, PolicyUpdateDto.parse(req.body), actorId(req)));
   };
 
   ratesTable = async (req: Request, res: Response): Promise<void> => {
@@ -252,11 +252,11 @@ export class ReceptionController {
   };
 
   createRate = async (req: Request, res: Response): Promise<void> => {
-    res.status(201).json(await this.service.rates.createRate(RateCreateDto.parse(req.body)));
+    res.status(201).json(await this.service.rates.createRate(RateCreateDto.parse(req.body), actorId(req)));
   };
 
   updateRate = async (req: Request, res: Response): Promise<void> => {
-    res.json(await this.service.rates.updateRate(req.params.id, RateUpdateDto.parse(req.body)));
+    res.json(await this.service.rates.updateRate(req.params.id, RateUpdateDto.parse(req.body), actorId(req)));
   };
 
   packagesTable = async (req: Request, res: Response): Promise<void> => {
@@ -270,11 +270,11 @@ export class ReceptionController {
   };
 
   createPackage = async (req: Request, res: Response): Promise<void> => {
-    res.status(201).json(await this.service.rates.createPackage(PackageCreateDto.parse(req.body)));
+    res.status(201).json(await this.service.rates.createPackage(PackageCreateDto.parse(req.body), actorId(req)));
   };
 
   updatePackage = async (req: Request, res: Response): Promise<void> => {
-    res.json(await this.service.rates.updatePackage(req.params.id, PackageUpdateDto.parse(req.body)));
+    res.json(await this.service.rates.updatePackage(req.params.id, PackageUpdateDto.parse(req.body), actorId(req)));
   };
 
   listQuotas = async (req: Request, res: Response): Promise<void> => {
@@ -283,15 +283,15 @@ export class ReceptionController {
   };
 
   createQuota = async (req: Request, res: Response): Promise<void> => {
-    res.status(201).json(await this.service.rates.createQuota(QuotaCreateDto.parse(req.body)));
+    res.status(201).json(await this.service.rates.createQuota(QuotaCreateDto.parse(req.body), actorId(req)));
   };
 
   updateQuota = async (req: Request, res: Response): Promise<void> => {
-    res.json(await this.service.rates.updateQuota(req.params.id, QuotaUpdateDto.parse(req.body)));
+    res.json(await this.service.rates.updateQuota(req.params.id, QuotaUpdateDto.parse(req.body), actorId(req)));
   };
 
   deleteQuota = async (req: Request, res: Response): Promise<void> => {
-    await this.service.rates.deleteQuota(req.params.id);
+    await this.service.rates.deleteQuota(req.params.id, actorId(req));
     res.status(204).send();
   };
 
@@ -300,7 +300,7 @@ export class ReceptionController {
   };
 
   updateSettings = async (req: Request, res: Response): Promise<void> => {
-    res.json(await this.service.rates.updateSettings(SettingsDto.parse(req.body)));
+    res.json(await this.service.rates.updateSettings(SettingsDto.parse(req.body), actorId(req)));
   };
 
   quote = async (req: Request, res: Response): Promise<void> => {

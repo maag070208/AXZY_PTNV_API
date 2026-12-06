@@ -629,3 +629,98 @@ export const waitlistOfferEmail = (input: WaitlistOfferEmailInput): EmailContent
     }),
   };
 };
+
+export interface ReservationEmailInput {
+  language: Language;
+  folio: string;
+  arrival: string;
+  departure: string;
+  roomType: string | null;
+}
+
+export interface ReservationConfirmedEmailInput extends ReservationEmailInput {
+  nights: number;
+  /** Total ya formateado con su moneda (p. ej. "1,200.00 MXN"). */
+  total: string;
+  passCode: string | null;
+  policy: { freeCancellationHours: number | null; penaltyNights: number; refundPercent: number; name: string } | null;
+}
+
+/** Confirmación de reserva para el huésped (folio, fechas, total, código y política snapshot). */
+export const reservationConfirmedEmail = (input: ReservationConfirmedEmailInput): EmailContent => {
+  const { language: lng, folio } = input;
+  const rows = [
+    fieldRow(t("emails.reservationConfirmed.folio", {}, lng), folio, { first: true, strong: true }),
+    fieldRow(t("emails.reservationConfirmed.arrival", {}, lng), input.arrival),
+    fieldRow(t("emails.reservationConfirmed.departure", {}, lng), input.departure),
+    fieldRow(t("emails.reservationConfirmed.nights", {}, lng), String(input.nights)),
+    ...(input.roomType ? [fieldRow(t("emails.reservationConfirmed.room", {}, lng), input.roomType)] : []),
+    fieldRow(t("emails.reservationConfirmed.total", {}, lng), input.total, { strong: true }),
+    ...(input.passCode ? [fieldRow(t("emails.reservationConfirmed.passCode", {}, lng), input.passCode, { strong: true })] : []),
+  ];
+  if (input.policy) {
+    const p = input.policy;
+    const summary = [
+      p.freeCancellationHours != null
+        ? t("emails.reservationConfirmed.policyFree", { hours: p.freeCancellationHours }, lng)
+        : "",
+      t("emails.reservationConfirmed.policyPenalty", { nights: p.penaltyNights, percent: p.refundPercent }, lng),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    rows.push(fieldRow(t("emails.reservationConfirmed.policy", {}, lng), `${p.name}: ${summary}`));
+  }
+  const body = card({
+    title: t("emails.reservationConfirmed.cardTitle", {}, lng),
+    variant: "success",
+    content: `
+      ${fieldTable(rows)}
+      ${hint(t("emails.reservationConfirmed.hint", {}, lng), "12px 0 0 0")}
+    `,
+  });
+  return {
+    subject: t("emails.reservationConfirmed.subject", { folio }, lng),
+    html: layoutEmail({
+      language: lng,
+      title: t("emails.reservationConfirmed.title", {}, lng),
+      preview: t("emails.reservationConfirmed.preview", { folio }, lng),
+      content: body,
+    }),
+  };
+};
+
+export interface ReservationCancelledEmailInput extends ReservationEmailInput {
+  /** Penalización ya formateada con su moneda, o null si no hubo. */
+  penalty: string | null;
+}
+
+/** Aviso de cancelación al huésped (con la penalización cobrada, si hubo). */
+export const reservationCancelledEmail = (input: ReservationCancelledEmailInput): EmailContent => {
+  const { language: lng, folio } = input;
+  const body = card({
+    title: t("emails.reservationCancelled.cardTitle", {}, lng),
+    variant: "warning",
+    content: `
+      ${fieldTable([
+        fieldRow(t("emails.reservationCancelled.folio", {}, lng), folio, { first: true, strong: true }),
+        fieldRow(t("emails.reservationCancelled.arrival", {}, lng), input.arrival),
+        fieldRow(t("emails.reservationCancelled.departure", {}, lng), input.departure),
+        ...(input.roomType ? [fieldRow(t("emails.reservationCancelled.room", {}, lng), input.roomType)] : []),
+        fieldRow(
+          t("emails.reservationCancelled.penalty", {}, lng),
+          input.penalty ?? t("emails.reservationCancelled.noPenalty", {}, lng)
+        ),
+      ])}
+      ${hint(t("emails.reservationCancelled.hint", {}, lng), "12px 0 0 0")}
+    `,
+  });
+  return {
+    subject: t("emails.reservationCancelled.subject", { folio }, lng),
+    html: layoutEmail({
+      language: lng,
+      title: t("emails.reservationCancelled.title", {}, lng),
+      preview: t("emails.reservationCancelled.preview", { folio }, lng),
+      content: body,
+    }),
+  };
+};

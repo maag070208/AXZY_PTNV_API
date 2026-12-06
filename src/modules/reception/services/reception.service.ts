@@ -49,10 +49,11 @@ import {
   nightsBetween,
 } from "./reservation-rules";
 import { recordReservationEvent } from "./reservation-events";
+import { sendReservationCancelledEmail, sendReservationConfirmedEmail } from "./reservation-emails";
 import { D, num } from "./money";
 import { balancesOf, loadAccount } from "./reception-account";
 import { currentSummary } from "./cash-session";
-import { addChargeTx, recordPaymentTx } from "./reception-payments.service";
+import { addChargeTx, audit, recordPaymentTx } from "./reception-payments.service";
 import {
   assertTypeAvailable,
   generatePassCode,
@@ -380,6 +381,7 @@ export class ReceptionService {
       type: holdMinutes != null ? "HELD" : "CREATED",
       ...eventOf(detail, actorId),
     });
+    if (holdMinutes == null) void sendReservationConfirmedEmail(detail);
     return detail;
   }
 
@@ -612,6 +614,7 @@ export class ReceptionService {
     });
 
     void broadcastReservationEvent({ type: "CONFIRMED", ...eventOf(detail, actorId) });
+    void sendReservationConfirmedEmail(detail);
     return detail;
   }
 
@@ -738,7 +741,7 @@ export class ReceptionService {
     input: ReservationCancelInput,
     actorId: string
   ): Promise<ReservationDetail> {
-    const { detail, roomTypeId } = await serializable(this.db, async (tx) => {
+    const { detail, roomTypeId, penalty } = await serializable(this.db, async (tx) => {
       await assertBusinessDayOpen(tx);
       const existing = await tx.reservation.findUnique({ where: { id } });
       if (!existing) throw new HttpError(404, "RESERVATION_NOT_FOUND");
@@ -790,9 +793,22 @@ export class ReceptionService {
           policy: quote.policy?.name ?? null,
         },
       });
-      return { detail: await detailOf(tx, updated), roomTypeId: existing.roomTypeId };
+      await audit(tx, actorId, "RECEPTION_RESERVATION_CANCELLED", "Reservation", id, {
+        folio: existing.folio,
+        previousStatus: existing.status,
+        reason: input.reason ?? null,
+        penalty: quote.penaltyAmount,
+        currency: existing.currency,
+        policy: quote.policy?.name ?? null,
+      });
+      return {
+        detail: await detailOf(tx, updated),
+        roomTypeId: existing.roomTypeId,
+        penalty: quote.policy ? quote.penaltyAmount : 0,
+      };
     });
     void broadcastReservationEvent({ type: "CANCELLED", ...eventOf(detail, actorId) });
+    void sendReservationCancelledEmail(detail, penalty);
     // Se liberó inventario: la lista de espera se atiende después del commit (best-effort).
     await this.waitlist.afterRelease([roomTypeId]);
     return detail;

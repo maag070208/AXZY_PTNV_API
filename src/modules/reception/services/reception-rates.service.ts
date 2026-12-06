@@ -40,6 +40,7 @@ import { applicablePackages, applicableRates, packageBreakdown, snapshotOf } fro
 import { cancellationQuote, policyOf } from "./cancellation";
 import { getSettings, SETTINGS_ID } from "./reception-settings";
 import { loadAccount } from "./reception-account";
+import { audit } from "./reception-payments.service";
 import type { WaitlistService } from "./waitlist.service";
 
 type Tx = Prisma.TransactionClient;
@@ -98,6 +99,9 @@ const toPackageRow = (p: Prisma.PackageGetPayload<{ include: typeof rateInclude 
   updatedAt: p.updatedAt.toISOString(),
 });
 
+/** Copia JSON-segura (Decimal y fechas pasan a texto) para guardar en AuditLog. */
+const snapshot = (value: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
+
 const quotaInclude = { roomType: { select: { id: true, name: true } } } as const;
 
 const toQuotaRow = (q: Prisma.RoomTypeQuotaGetPayload<{ include: typeof quotaInclude }>): QuotaRow => ({
@@ -126,6 +130,24 @@ export class ReceptionRatesService {
     private readonly waitlist: WaitlistService | null = null
   ) {}
 
+  /** Escribe el cambio de configuración y su AuditLog (actor + antes/después) en una sola transacción. */
+  private audited<T extends { id: string }>(
+    actorId: string,
+    action: string,
+    entityType: string,
+    before: unknown,
+    work: (tx: Tx) => Promise<T>
+  ): Promise<T> {
+    return this.db.$transaction(async (tx) => {
+      const row = await work(tx);
+      await audit(tx, actorId, action, entityType, row.id, {
+        ...(before ? { before: snapshot(before) } : {}),
+        after: snapshot(row),
+      });
+      return row;
+    });
+  }
+
   // ── Políticas ──────────────────────────────────────────────────────────────
 
   async listPolicies(all: boolean): Promise<PolicyRow[]> {
@@ -136,9 +158,9 @@ export class ReceptionRatesService {
     return rows.map(toPolicyRow);
   }
 
-  async createPolicy(input: PolicyInput): Promise<PolicyRow> {
+  async createPolicy(input: PolicyInput, actorId: string): Promise<PolicyRow> {
     await this.assertPolicyNameFree(input.name);
-    const created = await this.db.cancellationPolicy.create({
+    const created = await this.audited(actorId, "RECEPTION_POLICY_CREATED", "CancellationPolicy", null, (tx) => tx.cancellationPolicy.create({
       data: {
         name: input.name,
         description: input.description ?? null,
@@ -148,17 +170,17 @@ export class ReceptionRatesService {
         noShowNights: input.noShowNights ?? 1,
         active: input.active ?? true,
       },
-    });
+    }));
     return toPolicyRow(created);
   }
 
-  async updatePolicy(id: string, input: Partial<PolicyInput>): Promise<PolicyRow> {
+  async updatePolicy(id: string, input: Partial<PolicyInput>, actorId: string): Promise<PolicyRow> {
     const existing = await this.db.cancellationPolicy.findUnique({ where: { id } });
     if (!existing) throw new HttpError(404, "CANCELLATION_POLICY_NOT_FOUND");
     if (input.name !== undefined && input.name !== existing.name) {
       await this.assertPolicyNameFree(input.name, id);
     }
-    const updated = await this.db.cancellationPolicy.update({
+    const updated = await this.audited(actorId, "RECEPTION_POLICY_UPDATED", "CancellationPolicy", existing, (tx) => tx.cancellationPolicy.update({
       where: { id },
       data: {
         ...(input.name !== undefined ? { name: input.name } : {}),
@@ -171,7 +193,7 @@ export class ReceptionRatesService {
         ...(input.noShowNights !== undefined ? { noShowNights: input.noShowNights } : {}),
         ...(input.active !== undefined ? { active: input.active } : {}),
       },
-    });
+    }));
     return toPolicyRow(updated);
   }
 
@@ -253,11 +275,11 @@ export class ReceptionRatesService {
     return toRateRow(rate);
   }
 
-  async createRate(input: RateInput): Promise<RateRow> {
+  async createRate(input: RateInput, actorId: string): Promise<RateRow> {
     assertRange(dateOnly(input.startDate), dateOnly(input.endDate));
     await this.assertRoomType(input.roomTypeId);
     await this.assertPolicyUsable(input.cancellationPolicyId);
-    const created = await this.db.rate.create({
+    const created = await this.audited(actorId, "RECEPTION_RATE_CREATED", "Rate", null, (tx) => tx.rate.create({
       data: {
         name: input.name,
         roomTypeId: input.roomTypeId,
@@ -272,11 +294,11 @@ export class ReceptionRatesService {
         active: input.active ?? true,
       },
       include: rateInclude,
-    });
+    }));
     return toRateRow(created);
   }
 
-  async updateRate(id: string, input: Partial<RateInput>): Promise<RateRow> {
+  async updateRate(id: string, input: Partial<RateInput>, actorId: string): Promise<RateRow> {
     const existing = await this.db.rate.findUnique({ where: { id } });
     if (!existing) throw new HttpError(404, "RATE_NOT_FOUND");
     const start = input.startDate ? dateOnly(input.startDate) : existing.startDate;
@@ -286,7 +308,7 @@ export class ReceptionRatesService {
     if (input.cancellationPolicyId !== undefined && input.cancellationPolicyId !== existing.cancellationPolicyId) {
       await this.assertPolicyUsable(input.cancellationPolicyId);
     }
-    const updated = await this.db.rate.update({
+    const updated = await this.audited(actorId, "RECEPTION_RATE_UPDATED", "Rate", existing, (tx) => tx.rate.update({
       where: { id },
       data: {
         ...(input.name !== undefined ? { name: input.name } : {}),
@@ -302,7 +324,7 @@ export class ReceptionRatesService {
         ...(input.active !== undefined ? { active: input.active } : {}),
       },
       include: rateInclude,
-    });
+    }));
     return toRateRow(updated);
   }
 
@@ -356,11 +378,11 @@ export class ReceptionRatesService {
     return toPackageRow(pkg);
   }
 
-  async createPackage(input: PackageInput): Promise<PackageRow> {
+  async createPackage(input: PackageInput, actorId: string): Promise<PackageRow> {
     assertRange(dateOnly(input.startDate), dateOnly(input.endDate));
     await this.assertRoomType(input.roomTypeId);
     await this.assertPolicyUsable(input.cancellationPolicyId);
-    const created = await this.db.package.create({
+    const created = await this.audited(actorId, "RECEPTION_PACKAGE_CREATED", "Package", null, (tx) => tx.package.create({
       data: {
         name: input.name,
         description: input.description ?? null,
@@ -375,11 +397,11 @@ export class ReceptionRatesService {
         active: input.active ?? true,
       },
       include: rateInclude,
-    });
+    }));
     return toPackageRow(created);
   }
 
-  async updatePackage(id: string, input: Partial<PackageInput>): Promise<PackageRow> {
+  async updatePackage(id: string, input: Partial<PackageInput>, actorId: string): Promise<PackageRow> {
     const existing = await this.db.package.findUnique({ where: { id } });
     if (!existing) throw new HttpError(404, "PACKAGE_NOT_FOUND");
     const start = input.startDate ? dateOnly(input.startDate) : existing.startDate;
@@ -389,7 +411,7 @@ export class ReceptionRatesService {
     if (input.cancellationPolicyId !== undefined && input.cancellationPolicyId !== existing.cancellationPolicyId) {
       await this.assertPolicyUsable(input.cancellationPolicyId);
     }
-    const updated = await this.db.package.update({
+    const updated = await this.audited(actorId, "RECEPTION_PACKAGE_UPDATED", "Package", existing, (tx) => tx.package.update({
       where: { id },
       data: {
         ...(input.name !== undefined ? { name: input.name } : {}),
@@ -405,7 +427,7 @@ export class ReceptionRatesService {
         ...(input.active !== undefined ? { active: input.active } : {}),
       },
       include: rateInclude,
-    });
+    }));
     return toPackageRow(updated);
   }
 
@@ -420,10 +442,10 @@ export class ReceptionRatesService {
     return rows.map(toQuotaRow);
   }
 
-  async createQuota(input: QuotaInput): Promise<QuotaRow> {
+  async createQuota(input: QuotaInput, actorId: string): Promise<QuotaRow> {
     assertRange(dateOnly(input.startDate), dateOnly(input.endDate));
     await this.assertRoomType(input.roomTypeId);
-    const created = await this.db.roomTypeQuota.create({
+    const created = await this.audited(actorId, "RECEPTION_QUOTA_CREATED", "RoomTypeQuota", null, (tx) => tx.roomTypeQuota.create({
       data: {
         roomTypeId: input.roomTypeId,
         startDate: dateOnly(input.startDate),
@@ -432,20 +454,20 @@ export class ReceptionRatesService {
         notes: input.notes ?? null,
       },
       include: quotaInclude,
-    });
+    }));
     // Un cupo nuevo (o más amplio) puede abrir lugar para la lista de espera.
     await this.waitlist?.afterRelease([created.roomTypeId]);
     return toQuotaRow(created);
   }
 
-  async updateQuota(id: string, input: Partial<QuotaInput>): Promise<QuotaRow> {
+  async updateQuota(id: string, input: Partial<QuotaInput>, actorId: string): Promise<QuotaRow> {
     const existing = await this.db.roomTypeQuota.findUnique({ where: { id } });
     if (!existing) throw new HttpError(404, "QUOTA_NOT_FOUND");
     const start = input.startDate ? dateOnly(input.startDate) : existing.startDate;
     const end = input.endDate ? dateOnly(input.endDate) : existing.endDate;
     assertRange(start, end);
     if (input.roomTypeId !== undefined) await this.assertRoomType(input.roomTypeId);
-    const updated = await this.db.roomTypeQuota.update({
+    const updated = await this.audited(actorId, "RECEPTION_QUOTA_UPDATED", "RoomTypeQuota", existing, (tx) => tx.roomTypeQuota.update({
       where: { id },
       data: {
         ...(input.roomTypeId !== undefined ? { roomTypeId: input.roomTypeId } : {}),
@@ -455,16 +477,19 @@ export class ReceptionRatesService {
         ...(input.notes !== undefined ? { notes: input.notes } : {}),
       },
       include: quotaInclude,
-    });
+    }));
     await this.waitlist?.afterRelease([existing.roomTypeId, updated.roomTypeId]);
     return toQuotaRow(updated);
   }
 
   /** Borrado físico: un cupo no guarda dinero. */
-  async deleteQuota(id: string): Promise<void> {
+  async deleteQuota(id: string, actorId: string): Promise<void> {
     const existing = await this.db.roomTypeQuota.findUnique({ where: { id } });
     if (!existing) throw new HttpError(404, "QUOTA_NOT_FOUND");
-    await this.db.roomTypeQuota.delete({ where: { id } });
+    await this.db.$transaction(async (tx) => {
+      await tx.roomTypeQuota.delete({ where: { id } });
+      await audit(tx, actorId, "RECEPTION_QUOTA_DELETED", "RoomTypeQuota", id, { before: snapshot(existing) });
+    });
     await this.waitlist?.afterRelease([existing.roomTypeId]);
   }
 
@@ -474,12 +499,15 @@ export class ReceptionRatesService {
     return getSettings(this.db);
   }
 
-  async updateSettings(input: ReceptionSettingsInput): Promise<ReceptionSettingsRow> {
-    const row = await this.db.receptionSettings.upsert({
-      where: { id: SETTINGS_ID },
-      create: { id: SETTINGS_ID, ...input },
-      update: input,
-    });
+  async updateSettings(input: ReceptionSettingsInput, actorId: string): Promise<ReceptionSettingsRow> {
+    const before = await this.db.receptionSettings.findUnique({ where: { id: SETTINGS_ID } });
+    const row = await this.audited(actorId, "RECEPTION_SETTINGS_UPDATED", "ReceptionSettings", before, (tx) =>
+      tx.receptionSettings.upsert({
+        where: { id: SETTINGS_ID },
+        create: { id: SETTINGS_ID, ...input },
+        update: input,
+      })
+    );
     return {
       occupancyAlertPercent: row.occupancyAlertPercent,
       waitlistHoldMinutes: row.waitlistHoldMinutes,

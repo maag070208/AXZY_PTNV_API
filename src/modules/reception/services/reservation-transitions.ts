@@ -3,7 +3,7 @@ import { D, num, type Money } from "./money";
 import { nightsCharge, policyOf } from "./cancellation";
 import { nightsBetween } from "./reservation-rules";
 import { recordReservationEvent } from "./reservation-events";
-import { addChargeTx } from "./reception-payments.service";
+import { addChargeTx, audit } from "./reception-payments.service";
 
 type Tx = Prisma.TransactionClient;
 
@@ -53,6 +53,10 @@ export const noShowTx = async (
     type: "NO_SHOW",
     actorId,
     detail: { reason, charge: num(noShowAmount) },
+  });
+  await audit(tx, actorId, "RECEPTION_RESERVATION_NO_SHOW", "Reservation", reservation.id, {
+    reason,
+    charge: num(noShowAmount),
   });
   return noShowAmount;
 };
