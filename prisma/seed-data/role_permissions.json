@@ -1608,5 +1608,15 @@
     "role": "MANAGER",
     "permission": "reception.manage",
     "scope": "ALL"
+  },
+  {
+    "role": "ADMIN",
+    "permission": "reception.refund",
+    "scope": "ALL"
+  },
+  {
+    "role": "MANAGER",
+    "permission": "reception.refund",
+    "scope": "ALL"
   }
 ]

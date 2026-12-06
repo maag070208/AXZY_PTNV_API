@@ -31,6 +31,26 @@ export const RESERVATION_CHANNELS = ["DIRECT", "WEB", "PHONE", "OTA", "WALK_IN"]
 
 export type ReservationChannelValue = (typeof RESERVATION_CHANNELS)[number];
 
+export const CURRENCIES = ["MXN", "USD"] as const;
+export type CurrencyValue = (typeof CURRENCIES)[number];
+
+export const PAYMENT_METHODS = ["CASH", "CARD_TERMINAL", "TRANSFER"] as const;
+export type PaymentMethodValue = (typeof PAYMENT_METHODS)[number];
+
+export const CHARGE_TYPES = [
+  "EARLY_CHECK_IN",
+  "LATE_CHECK_OUT",
+  "NO_SHOW",
+  "MINIBAR",
+  "ROOM_SERVICE",
+  "EXTRA",
+  "DISCOUNT",
+] as const;
+export type ChargeTypeValue = (typeof CHARGE_TYPES)[number];
+
+export const CASH_SESSION_STATUSES = ["OPEN", "CLOSED"] as const;
+export type CashSessionStatusValue = (typeof CASH_SESSION_STATUSES)[number];
+
 export interface ReservationRoomRef {
   id: string;
   number: string;
@@ -57,6 +77,10 @@ export interface ReservationRow {
   nights: number;
   nightlyRate: number;
   totalAmount: number;
+  /** Moneda de la cuenta de la reserva. */
+  currency: CurrencyValue;
+  /** Saldo de la cuenta (`accountOf`), en la moneda de la reserva; > 0 = debe. */
+  balance: number;
   room: ReservationRoomRef | null;
   roomType: ReservationTypeRef | null;
   /** Fin del apartado (solo PENDING); `null` si no expira. */
@@ -108,6 +132,11 @@ export const RESERVATION_EVENT_TYPES = [
   "GUEST_ADDED",
   "GUEST_REMOVED",
   "PASS_ISSUED",
+  "CHARGE_ADDED",
+  "CHARGE_VOIDED",
+  "PAYMENT_RECORDED",
+  "PAYMENT_REFUNDED",
+  "TAX_PROFILE_UPDATED",
 ] as const;
 
 export type ReservationEventTypeValue = (typeof RESERVATION_EVENT_TYPES)[number];
@@ -155,7 +184,11 @@ export interface ReceptionDashboard {
     cleaningRooms: number;
     /** `AVAILABLE` y sin ocupación hoy: listas para vender. */
     readyRooms: number;
+    /** Reservas en casa con saldo > 0 (moneda de cada reserva). */
+    balanceDue: number;
   };
+  /** Caja abierta del actor, o `null`. */
+  cashSession: CashSessionSummary | null;
   arrivals: ReservationRow[];
   departures: ReservationRow[];
   inHouse: ReservationRow[];
@@ -199,6 +232,7 @@ export interface ReservationCreateInput {
   /** Apartado en minutos: 1..120. Exige `roomId`. */
   holdMinutes?: number | null;
   nightlyRate: number;
+  currency?: CurrencyValue;
   channel?: ReservationChannelValue | null;
   notes?: string | null;
 }
@@ -236,8 +270,11 @@ export interface WalkInInput {
   departureDate: string;
   roomId: string;
   nightlyRate: number;
+  currency?: CurrencyValue;
   notes?: string | null;
   companions?: CompanionInput[];
+  /** Cobro inicial, registrado en la misma transacción (exige `Idempotency-Key`). */
+  payment?: PaymentInput;
 }
 
 export interface NoShowInput {
@@ -251,9 +288,172 @@ export interface MoveRoomInput {
 
 export interface EarlyCheckInInput {
   enabled: boolean;
+  /** Si viene (> 0) crea el cargo `EARLY_CHECK_IN` en la misma transacción. */
+  chargeAmount?: number;
 }
 
 export interface LateCheckoutInput {
   /** "HH:mm" o `null` para quitar la marca. */
   time: string | null;
+  /** Si viene (> 0) crea el cargo `LATE_CHECK_OUT` en la misma transacción. */
+  chargeAmount?: number;
+}
+
+// ── Cuenta, cobros y caja (Fase 2) ───────────────────────────────────────────
+// Dinero en JSON como `number` redondeado a 2 decimales (convención del módulo:
+// `nightlyRate`/`totalAmount`); toda la aritmética se hace con `Prisma.Decimal`.
+
+export interface ChargeInput {
+  type: ChargeTypeValue;
+  description: string;
+  quantity?: number;
+  unitAmount: number;
+}
+
+export interface PaymentInput {
+  method: PaymentMethodValue;
+  amount: number;
+  currency: CurrencyValue;
+  reference?: string | null;
+}
+
+export interface RefundInput {
+  method: PaymentMethodValue;
+  amount: number;
+  currency: CurrencyValue;
+  reason: string;
+}
+
+export interface TaxProfileInput {
+  rfc: string;
+  legalName: string;
+  taxRegime: string;
+  cfdiUse: string;
+  zipCode: string;
+  email?: string | null;
+}
+
+export interface CashOpenInput {
+  usdRate: number;
+  openingMxn?: number;
+  openingUsd?: number;
+  notes?: string | null;
+}
+
+export interface CashCloseInput {
+  countedMxn: number;
+  countedUsd: number;
+  differenceReason?: string | null;
+}
+
+export interface UserRef {
+  id: string;
+  name: string;
+}
+
+export interface TaxProfileRow {
+  id: string;
+  reservationId: string;
+  rfc: string;
+  legalName: string;
+  taxRegime: string;
+  cfdiUse: string;
+  zipCode: string;
+  email: string | null;
+  updatedAt: string;
+}
+
+export interface ChargeRow {
+  id: string;
+  type: ChargeTypeValue;
+  description: string;
+  quantity: number;
+  unitAmount: number;
+  amount: number;
+  createdAt: string;
+  createdBy: UserRef;
+  voidedAt: string | null;
+  voidReason: string | null;
+  voidedBy: UserRef | null;
+}
+
+export interface RefundRow {
+  id: string;
+  method: PaymentMethodValue;
+  amount: number;
+  currency: CurrencyValue;
+  appliedAmount: number;
+  reason: string;
+  createdAt: string;
+  createdBy: UserRef;
+}
+
+export interface PaymentRow {
+  id: string;
+  folio: string;
+  method: PaymentMethodValue;
+  amount: number;
+  currency: CurrencyValue;
+  exchangeRate: number;
+  appliedAmount: number;
+  reference: string | null;
+  createdAt: string;
+  createdBy: UserRef;
+  cashSessionFolio: string | null;
+  refunds: RefundRow[];
+}
+
+export interface ReservationAccount {
+  reservationId: string;
+  folio: string;
+  currency: CurrencyValue;
+  /** Hospedaje (`totalAmount`). */
+  lodging: number;
+  charges: ChargeRow[];
+  payments: PaymentRow[];
+  totals: { charges: number; paid: number; refunded: number; balance: number };
+  taxProfile: TaxProfileRow | null;
+}
+
+export interface CashMovementRow {
+  kind: "PAYMENT" | "REFUND";
+  folio: string;
+  reservationFolio: string;
+  guestName: string;
+  method: PaymentMethodValue;
+  amount: number;
+  currency: CurrencyValue;
+  at: string;
+}
+
+export interface CashSessionSummary {
+  id: string;
+  folio: string;
+  status: CashSessionStatusValue;
+  user: UserRef;
+  usdRate: number;
+  openingMxn: number;
+  openingUsd: number;
+  openedAt: string;
+  closedAt: string | null;
+  totals: {
+    cashMxn: number;
+    cashUsd: number;
+    cardMxn: number;
+    cardUsd: number;
+    transferMxn: number;
+    transferUsd: number;
+    refundsCashMxn: number;
+    refundsCashUsd: number;
+  };
+  /** En una caja abierta es el esperado en vivo; en una cerrada, el de la hora del corte. */
+  expectedMxn: number;
+  expectedUsd: number;
+  countedMxn: number | null;
+  countedUsd: number | null;
+  differenceMxn: number | null;
+  differenceUsd: number | null;
+  differenceReason: string | null;
+  notes: string | null;
+  movements?: CashMovementRow[];
 }

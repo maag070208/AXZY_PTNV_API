@@ -321,8 +321,13 @@ model User {
   hotelInspections        HotelInspection[]
 
   // Recepción: reservas que capturó esta persona.
-  reservations      Reservation[]      @relation("ReservationCreatedBy")
-  reservationEvents ReservationEvent[] @relation("ReservationEventActor")
+  reservations      Reservation[]        @relation("ReservationCreatedBy")
+  reservationEvents ReservationEvent[]   @relation("ReservationEventActor")
+  chargesCreated    ReservationCharge[]  @relation("ChargeCreatedBy")
+  chargesVoided     ReservationCharge[]  @relation("ChargeVoidedBy")
+  paymentsCreated   ReservationPayment[] @relation("PaymentCreatedBy")
+  refundsCreated    PaymentRefund[]      @relation("RefundCreatedBy")
+  cashSessions      CashSession[]        @relation("CashSessionUser")
 
   @@index([deactivatedAt])
   @@map("users")
@@ -3379,31 +3384,31 @@ enum ReservationChannel {
 /// Reserva de habitación. Reutiliza `HotelRoom`/`HotelRoomType` (no duplica
 /// habitaciones) y guarda la estancia como día de calendario (`@db.Date`).
 model Reservation {
-  id               String              @id @default(uuid())
-  folio            String              @unique
-  status           ReservationStatus   @default(CONFIRMED)
+  id               String                 @id @default(uuid())
+  folio            String                 @unique
+  status           ReservationStatus      @default(CONFIRMED)
   guestName        String
   guestEmail       String?
   guestPhone       String?
   guestDocument    String?
-  adults           Int                 @default(1)
-  children         Int                 @default(0)
+  adults           Int                    @default(1)
+  children         Int                    @default(0)
   /// Día de calendario de llegada (no instante).
-  arrivalDate      DateTime            @db.Date
+  arrivalDate      DateTime               @db.Date
   /// Día de calendario de salida (no instante).
-  departureDate    DateTime            @db.Date
+  departureDate    DateTime               @db.Date
   roomTypeId       String?
-  roomType         HotelRoomType?      @relation(fields: [roomTypeId], references: [id], onDelete: SetNull)
+  roomType         HotelRoomType?         @relation(fields: [roomTypeId], references: [id], onDelete: SetNull)
   /// Se asigna al hacer check-in.
   roomId           String?
-  room             HotelRoom?          @relation(fields: [roomId], references: [id], onDelete: SetNull)
-  nightlyRate      Decimal             @db.Decimal(10, 2)
+  room             HotelRoom?             @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  nightlyRate      Decimal                @db.Decimal(10, 2)
   /// Noches × tarifa; lo calcula el API.
-  totalAmount      Decimal             @db.Decimal(10, 2)
+  totalAmount      Decimal                @db.Decimal(10, 2)
   channel          ReservationChannel?
   notes            String?
   createdById      String?
-  createdBy        User?               @relation("ReservationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdBy        User?                  @relation("ReservationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   /// Fecha en que expira el apartado (solo PENDING con habitación); al pasar,
   /// la reserva deja de bloquear la habitación y el barrido la marca EXPIRED.
   holdExpiresAt    DateTime?
@@ -3412,17 +3417,22 @@ model Reservation {
   cancelledAt      DateTime?
   cancelReason     String?
   /// Código del pase exprés (6 dígitos); se genera al crear y se puede regenerar.
-  passCode         String?             @unique
+  passCode         String?                @unique
   /// Marca de early check-in (el cargo llega en la fase de pagos).
-  earlyCheckIn     Boolean             @default(false)
+  earlyCheckIn     Boolean                @default(false)
   /// Hora de late check-out "HH:mm" (el cargo llega en la fase de pagos).
   lateCheckOutTime String?
   noShowAt         DateTime?
   noShowReason     String?
+  /// Moneda de la cuenta (la de su tarifa); `totalAmount` y los saldos van en ella.
+  currency         Currency               @default(MXN)
   guests           ReservationGuest[]
   events           ReservationEvent[]
-  createdAt        DateTime            @default(now())
-  updatedAt        DateTime            @updatedAt
+  charges          ReservationCharge[]
+  payments         ReservationPayment[]
+  taxProfile       ReservationTaxProfile?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
 
   @@index([status, arrivalDate])
   @@index([arrivalDate])
@@ -3449,6 +3459,11 @@ enum ReservationEventType {
   GUEST_ADDED
   GUEST_REMOVED
   PASS_ISSUED
+  CHARGE_ADDED
+  CHARGE_VOIDED
+  PAYMENT_RECORDED
+  PAYMENT_REFUNDED
+  TAX_PROFILE_UPDATED
 }
 
 /// Acompañantes de una reserva (el titular vive en `Reservation`).
@@ -3478,4 +3493,150 @@ model ReservationEvent {
 
   @@index([reservationId, createdAt])
   @@map("reservation_events")
+}
+
+enum Currency {
+  MXN
+  USD
+}
+
+enum PaymentMethod {
+  CASH
+  CARD_TERMINAL
+  TRANSFER
+}
+
+enum ReservationChargeType {
+  EARLY_CHECK_IN
+  LATE_CHECK_OUT
+  NO_SHOW
+  MINIBAR
+  ROOM_SERVICE
+  EXTRA
+  DISCOUNT
+}
+
+enum CashSessionStatus {
+  OPEN
+  CLOSED
+}
+
+/// Cargo extra de la cuenta de la estancia. Inmutable: se anula, no se borra.
+model ReservationCharge {
+  id            String                @id @default(uuid())
+  reservationId String
+  reservation   Reservation           @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  type          ReservationChargeType
+  description   String
+  quantity      Int                   @default(1)
+  unitAmount    Decimal               @db.Decimal(10, 2)
+  /// quantity × unitAmount; los descuentos van en negativo.
+  amount        Decimal               @db.Decimal(10, 2)
+  createdById   String
+  createdBy     User                  @relation("ChargeCreatedBy", fields: [createdById], references: [id])
+  createdAt     DateTime              @default(now())
+  voidedAt      DateTime?
+  voidReason    String?
+  voidedById    String?
+  voidedBy      User?                 @relation("ChargeVoidedBy", fields: [voidedById], references: [id])
+
+  @@index([reservationId])
+  @@map("reservation_charges")
+}
+
+/// Cobro de mostrador. Inmutable: se corrige con un reembolso.
+model ReservationPayment {
+  id             String          @id @default(uuid())
+  /// `PG-000001` (document_sequences).
+  folio          String          @unique
+  reservationId  String
+  reservation    Reservation     @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  cashSessionId  String?
+  cashSession    CashSession?    @relation(fields: [cashSessionId], references: [id])
+  method         PaymentMethod
+  /// Lo que entró a caja, en `currency`.
+  amount         Decimal         @db.Decimal(10, 2)
+  currency       Currency
+  /// MXN por USD de la caja (1 si misma moneda que la reserva).
+  exchangeRate   Decimal         @db.Decimal(12, 6)
+  /// Lo que abona a la cuenta, en la moneda de la reserva.
+  appliedAmount  Decimal         @db.Decimal(10, 2)
+  reference      String?
+  idempotencyKey String          @unique
+  createdById    String
+  createdBy      User            @relation("PaymentCreatedBy", fields: [createdById], references: [id])
+  createdAt      DateTime        @default(now())
+  refunds        PaymentRefund[]
+
+  @@index([reservationId])
+  @@index([cashSessionId])
+  @@map("reservation_payments")
+}
+
+model PaymentRefund {
+  id             String             @id @default(uuid())
+  paymentId      String
+  payment        ReservationPayment @relation(fields: [paymentId], references: [id])
+  cashSessionId  String?
+  cashSession    CashSession?       @relation(fields: [cashSessionId], references: [id])
+  method         PaymentMethod
+  amount         Decimal            @db.Decimal(10, 2)
+  currency       Currency
+  exchangeRate   Decimal            @db.Decimal(12, 6)
+  appliedAmount  Decimal            @db.Decimal(10, 2)
+  reason         String
+  idempotencyKey String             @unique
+  createdById    String
+  createdBy      User               @relation("RefundCreatedBy", fields: [createdById], references: [id])
+  createdAt      DateTime           @default(now())
+
+  @@index([paymentId])
+  @@index([cashSessionId])
+  @@map("payment_refunds")
+}
+
+/// Caja del cajero. Un solo OPEN por usuario (índice único parcial en SQL a mano).
+/// Índice único parcial fuera de Prisma (migración 20261205180000): `cash_sessions_userId_open_key`
+/// = UNIQUE ("userId") WHERE status = 'OPEN'. Un `migrate diff` lo verá como drift: NO borrarlo.
+model CashSession {
+  id               String               @id @default(uuid())
+  /// `CJ-000001` (document_sequences).
+  folio            String               @unique
+  userId           String
+  user             User                 @relation("CashSessionUser", fields: [userId], references: [id])
+  status           CashSessionStatus    @default(OPEN)
+  /// MXN por 1 USD del día.
+  usdRate          Decimal              @db.Decimal(12, 6)
+  openingMxn       Decimal              @default(0) @db.Decimal(10, 2)
+  openingUsd       Decimal              @default(0) @db.Decimal(10, 2)
+  openedAt         DateTime             @default(now())
+  closedAt         DateTime?
+  expectedMxn      Decimal?             @db.Decimal(10, 2)
+  expectedUsd      Decimal?             @db.Decimal(10, 2)
+  countedMxn       Decimal?             @db.Decimal(10, 2)
+  countedUsd       Decimal?             @db.Decimal(10, 2)
+  differenceReason String?
+  notes            String?
+  payments         ReservationPayment[]
+  refunds          PaymentRefund[]
+
+  @@index([userId, status])
+  @@index([openedAt])
+  @@map("cash_sessions")
+}
+
+/// Datos fiscales capturados de la reserva (sin timbrado CFDI).
+model ReservationTaxProfile {
+  id            String      @id @default(uuid())
+  reservationId String      @unique
+  reservation   Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  rfc           String
+  legalName     String
+  taxRegime     String
+  cfdiUse       String
+  zipCode       String
+  email         String?
+  updatedAt     DateTime    @updatedAt
+
+  @@map("reservation_tax_profiles")
 }

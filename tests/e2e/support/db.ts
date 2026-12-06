@@ -209,16 +209,35 @@ export const clearKitchenE2E = async (): Promise<{ items: number }> => {
  * el prefijo `E2E`; la reserva lo lleva en el huésped, en las notas y en la
  * habitación asignada.
  */
-export const clearReceptionE2E = async (): Promise<number> => {
-  const reservations = await db.reservation.deleteMany({
-    where: {
-      OR: [
-        { guestName: { startsWith: E2E_PREFIX } },
-        { notes: { startsWith: E2E_PREFIX } },
-        { room: { is: { number: { startsWith: E2E_PREFIX } } } },
-      ],
-    },
+const receptionE2EWhere = {
+  OR: [
+    { guestName: { startsWith: E2E_PREFIX } },
+    { notes: { startsWith: E2E_PREFIX } },
+    { room: { is: { number: { startsWith: E2E_PREFIX } } } },
+  ],
+};
+
+/**
+ * Cobros de recepción de las reservas E2E: reembolsos → cobros (la FK a la
+ * reserva es Restrict) → cajas de prueba (`notes` con prefijo E2E). Los cargos y
+ * los datos fiscales se van en cascada con la reserva.
+ */
+export const clearReceptionPaymentsE2E = async (): Promise<void> => {
+  const payments = await db.reservationPayment.findMany({
+    where: { reservation: { is: receptionE2EWhere } },
+    select: { id: true },
   });
+  const paymentIds = payments.map((p) => p.id);
+  if (paymentIds.length > 0) {
+    await db.paymentRefund.deleteMany({ where: { paymentId: { in: paymentIds } } });
+    await db.reservationPayment.deleteMany({ where: { id: { in: paymentIds } } });
+  }
+  await db.cashSession.deleteMany({ where: { notes: { startsWith: E2E_PREFIX } } });
+};
+
+export const clearReceptionE2E = async (): Promise<number> => {
+  await clearReceptionPaymentsE2E();
+  const reservations = await db.reservation.deleteMany({ where: receptionE2EWhere });
 
   const rooms = await db.hotelRoom.findMany({
     where: { number: { startsWith: E2E_PREFIX } },

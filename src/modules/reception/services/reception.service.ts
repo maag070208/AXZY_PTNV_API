@@ -52,6 +52,10 @@ import {
   totalAmountOf,
 } from "./reservation-rules";
 import { recordReservationEvent } from "./reservation-events";
+import { D, num } from "./money";
+import { balancesOf } from "./reception-account";
+import { currentSummary } from "./cash-session";
+import { addChargeTx, recordPaymentTx } from "./reception-payments.service";
 
 type Tx = Prisma.TransactionClient;
 
@@ -81,7 +85,7 @@ const toGuest = (guest: ReservationWithGuests["guests"][number]): ReservationGue
 });
 
 /** Fila de la tabla/dashboard (contrato `ReservationRow`). */
-const toRow = (reservation: ReservationWithRefs): ReservationRow => ({
+const toRow = (reservation: ReservationWithRefs, balance: number): ReservationRow => ({
   id: reservation.id,
   folio: reservation.folio,
   status: reservation.status,
@@ -95,6 +99,8 @@ const toRow = (reservation: ReservationWithRefs): ReservationRow => ({
   nights: nightsBetween(reservation.arrivalDate, reservation.departureDate),
   nightlyRate: Number(reservation.nightlyRate),
   totalAmount: Number(reservation.totalAmount),
+  currency: reservation.currency,
+  balance,
   room: reservation.room
     ? { id: reservation.room.id, number: reservation.room.number, type: reservation.room.type.name }
     : null,
@@ -105,8 +111,8 @@ const toRow = (reservation: ReservationWithRefs): ReservationRow => ({
   createdAt: reservation.createdAt.toISOString(),
 });
 
-const toDetail = (reservation: ReservationWithGuests): ReservationDetail => ({
-  ...toRow(reservation),
+const toDetail = (reservation: ReservationWithGuests, balance: number): ReservationDetail => ({
+  ...toRow(reservation, balance),
   guestDocument: reservation.guestDocument,
   channel: reservation.channel,
   notes: reservation.notes,
@@ -125,6 +131,18 @@ const toDetail = (reservation: ReservationWithGuests): ReservationDetail => ({
   guests: reservation.guests.map(toGuest),
   updatedAt: reservation.updatedAt.toISOString(),
 });
+
+/** Detalle con el saldo de la cuenta (fórmula única de `balancesOf`). */
+const detailOf = async (db: Tx, reservation: ReservationWithGuests): Promise<ReservationDetail> => {
+  const balances = await balancesOf(db, [reservation]);
+  return toDetail(reservation, num(balances.get(reservation.id) ?? D(0)));
+};
+
+/** Filas de reservas con su saldo (una sola consulta agregada para todas). */
+const rowsOf = async (db: Tx, reservations: ReservationWithRefs[]): Promise<ReservationRow[]> => {
+  const balances = await balancesOf(db, reservations);
+  return reservations.map((r) => toRow(r, num(balances.get(r.id) ?? D(0))));
+};
 
 /** Estados desde los que se puede editar, cancelar o hacer check-in. */
 const EDITABLE_STATUSES: ReservationStatusValue[] = ["PENDING", "CONFIRMED"];
@@ -229,7 +247,7 @@ export class ReceptionService {
       }),
     ]);
 
-    return { data: rows.map(toRow), total };
+    return { data: await rowsOf(this.db, rows), total };
   }
 
   async getById(id: string): Promise<ReservationDetail> {
@@ -239,7 +257,7 @@ export class ReceptionService {
       include: detailInclude,
     });
     if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
-    return toDetail(reservation);
+    return detailOf(this.db, reservation);
   }
 
   async create(input: ReservationCreateInput, actorId: string): Promise<ReservationDetail> {
@@ -281,6 +299,7 @@ export class ReceptionService {
           roomId: room?.id ?? null,
           nightlyRate: input.nightlyRate,
           totalAmount,
+          currency: input.currency ?? "MXN",
           status: holdMinutes != null ? "PENDING" : "CONFIRMED",
           holdExpiresAt:
             holdMinutes != null ? new Date(Date.now() + holdMinutes * 60_000) : null,
@@ -297,7 +316,7 @@ export class ReceptionService {
         actorId,
         detail: { room: room?.number ?? null, channel: input.channel ?? null },
       });
-      return toDetail(created);
+      return detailOf(tx, created);
     });
 
     void broadcastReservationEvent({
@@ -331,8 +350,17 @@ export class ReceptionService {
 
     const nightlyRate = input.nightlyRate ?? Number(existing.nightlyRate);
     const totalAmount = totalAmountOf(nightlyRate, nights);
+    const currency = input.currency ?? existing.currency;
 
     const detail = await serializable(this.db, async (tx) => {
+      // Con cobros o cargos la moneda queda fija: los abonos ya se convirtieron a ella.
+      if (currency !== existing.currency) {
+        const [payments, charges] = await Promise.all([
+          tx.reservationPayment.count({ where: { reservationId: id } }),
+          tx.reservationCharge.count({ where: { reservationId: id } }),
+        ]);
+        if (payments + charges > 0) throw new HttpError(409, "RESERVATION_CURRENCY_LOCKED");
+      }
       // Si la reserva ya tiene habitación y cambian las fechas, el traslape se
       // vuelve a revisar: mover la estancia no puede pisar otra reserva.
       if (existing.roomId && (arrivalKey !== dateKeyOf(existing.arrivalDate) || departureKey !== dateKeyOf(existing.departureDate))) {
@@ -357,6 +385,7 @@ export class ReceptionService {
           roomTypeId: roomTypeId ?? null,
           nightlyRate,
           totalAmount,
+          currency,
           channel: input.channel !== undefined ? input.channel : existing.channel,
           notes: input.notes !== undefined ? input.notes : existing.notes,
         },
@@ -368,7 +397,7 @@ export class ReceptionService {
         actorId,
         detail: { fields: Object.keys(input) },
       });
-      return toDetail(updated);
+      return detailOf(tx, updated);
     });
 
     void broadcastReservationEvent({ type: "UPDATED", ...eventOf(detail, actorId) });
@@ -416,7 +445,7 @@ export class ReceptionService {
         actorId,
         detail: { room: room.number, minutes },
       });
-      return toDetail(updated);
+      return detailOf(tx, updated);
     });
 
     void broadcastReservationEvent({ type: "HELD", ...eventOf(detail, actorId) });
@@ -447,7 +476,7 @@ export class ReceptionService {
         include: detailInclude,
       });
       await recordReservationEvent(tx, { reservationId: id, type: "CONFIRMED", actorId });
-      return toDetail(updated);
+      return detailOf(tx, updated);
     });
 
     void broadcastReservationEvent({ type: "CONFIRMED", ...eventOf(detail, actorId) });
@@ -509,7 +538,7 @@ export class ReceptionService {
         actorId,
         detail: { room: room.number },
       });
-      return toDetail(updated);
+      return detailOf(tx, updated);
     });
 
     void broadcastReservationEvent({ type: "CHECKED_IN", ...eventOf(detail, actorId) });
@@ -523,6 +552,15 @@ export class ReceptionService {
       if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       if (reservation.status !== "CHECKED_IN") {
         throw new HttpError(409, "RESERVATION_LOCKED");
+      }
+
+      // Sin saldo pendiente no hay salida: la cuenta se cobra antes del check-out.
+      const balance = (await balancesOf(tx, [reservation])).get(reservation.id) ?? D(0);
+      if (balance.greaterThan(0)) {
+        throw new HttpError(409, "RESERVATION_BALANCE_DUE", {}, {
+          balance: num(balance),
+          currency: reservation.currency,
+        });
       }
 
       const updated = await tx.reservation.update({
@@ -554,7 +592,7 @@ export class ReceptionService {
         if (room) await this.openCheckoutTask(tx, room);
       }
       await recordReservationEvent(tx, { reservationId: id, type: "CHECKED_OUT", actorId });
-      return toDetail(updated);
+      return detailOf(tx, updated);
     });
 
     void broadcastReservationEvent({ type: "CHECKED_OUT", ...eventOf(detail, actorId) });
@@ -587,7 +625,7 @@ export class ReceptionService {
         actorId,
         detail: { reason: input.reason ?? null },
       });
-      return toDetail(updated);
+      return detailOf(tx, updated);
     });
     void broadcastReservationEvent({ type: "CANCELLED", ...eventOf(detail, actorId) });
     return detail;
@@ -597,9 +635,25 @@ export class ReceptionService {
 
   /**
    * Walk-in: crea la reserva de hoy y la deja CHECKED_IN en la misma transacción
-   * (habitación OCCUPIED). Sin cobro: el pago llega en la fase de pagos.
+   * (habitación OCCUPIED). Con `payment` el cobro inicial se registra en la misma transacción.
    */
-  async walkIn(input: WalkInInput, actorId: string): Promise<ReservationDetail> {
+  async walkIn(
+    input: WalkInInput,
+    actorId: string,
+    idempotencyKey?: string
+  ): Promise<ReservationDetail> {
+    if (input.payment && !idempotencyKey) throw new HttpError(400, "INVALID_IDEMPOTENCY_KEY");
+    // Repetir el walk-in con cobro (misma clave) devuelve la reserva ya creada.
+    if (input.payment && idempotencyKey) {
+      const previous = await this.db.reservationPayment.findUnique({
+        where: { idempotencyKey },
+        select: { createdById: true, reservationId: true },
+      });
+      if (previous) {
+        if (previous.createdById !== actorId) throw new HttpError(409, "IDEMPOTENCY_KEY_REUSED");
+        return this.loadDetail(previous.reservationId);
+      }
+    }
     const arrival = dateOnly(localDateKey(new Date(), resolveTimezone()));
     const departure = dateOnly(input.departureDate);
     const nights = assertStay(arrival, departure);
@@ -631,6 +685,7 @@ export class ReceptionService {
           roomId: room.id,
           nightlyRate: input.nightlyRate,
           totalAmount,
+          currency: input.currency ?? "MXN",
           status: "CHECKED_IN",
           checkedInAt: new Date(),
           channel: "WALK_IN",
@@ -668,10 +723,21 @@ export class ReceptionService {
         actorId,
         detail: { room: room.number, walkIn: true },
       });
-      return toDetail(created);
+      if (input.payment && idempotencyKey) {
+        await recordPaymentTx(tx, {
+          reservationId: created.id,
+          input: input.payment,
+          key: idempotencyKey,
+          actorId,
+        });
+      }
+      return detailOf(tx, created);
     });
 
     void broadcastReservationEvent({ type: "CHECKED_IN", ...eventOf(detail, actorId) });
+    if (input.payment) {
+      void broadcastReservationEvent({ type: "PAYMENT_RECORDED", ...eventOf(detail, actorId) });
+    }
     return detail;
   }
 
@@ -771,7 +837,7 @@ export class ReceptionService {
         actorId,
         detail: { reason: input.reason ?? null },
       });
-      return toDetail(updated);
+      return detailOf(tx, updated);
     });
     void broadcastReservationEvent({ type: "NO_SHOW", ...eventOf(detail, actorId) });
     return detail;
@@ -875,13 +941,13 @@ export class ReceptionService {
           reason: input.reason ?? null,
         },
       });
-      return toDetail(updated);
+      return detailOf(tx, updated);
     });
     void broadcastReservationEvent({ type: "ROOM_MOVED", ...eventOf(detail, actorId) });
     return detail;
   }
 
-  /** Marca de early check-in (el cargo llega en la fase de pagos). */
+  /** Marca de early check-in; con `chargeAmount` crea el cargo en la misma transacción. */
   async setEarlyCheckIn(
     id: string,
     input: EarlyCheckInInput,
@@ -904,13 +970,24 @@ export class ReceptionService {
         actorId,
         detail: { enabled: input.enabled },
       });
-      return toDetail(updated);
+      if (input.enabled && input.chargeAmount && input.chargeAmount > 0) {
+        await addChargeTx(tx, {
+          reservationId: id,
+          input: {
+            type: "EARLY_CHECK_IN",
+            description: "Check-in anticipado",
+            unitAmount: input.chargeAmount,
+          },
+          actorId,
+        });
+      }
+      return detailOf(tx, updated);
     });
     void broadcastReservationEvent({ type: "UPDATED", ...eventOf(detail, actorId) });
     return detail;
   }
 
-  /** Marca de late check-out "HH:mm" (el cargo llega en la fase de pagos). */
+  /** Marca de late check-out "HH:mm"; con `chargeAmount` crea el cargo en la misma transacción. */
   async setLateCheckout(
     id: string,
     input: LateCheckoutInput,
@@ -936,7 +1013,18 @@ export class ReceptionService {
         actorId,
         detail: { time: input.time },
       });
-      return toDetail(updated);
+      if (input.time !== null && input.chargeAmount && input.chargeAmount > 0) {
+        await addChargeTx(tx, {
+          reservationId: id,
+          input: {
+            type: "LATE_CHECK_OUT",
+            description: `Check-out tardío ${input.time}`,
+            unitAmount: input.chargeAmount,
+          },
+          actorId,
+        });
+      }
+      return detailOf(tx, updated);
     });
     void broadcastReservationEvent({ type: "UPDATED", ...eventOf(detail, actorId) });
     return detail;
@@ -989,7 +1077,7 @@ export class ReceptionService {
     const datesOk =
       reservation.arrivalDate.getTime() <= today && today < reservation.departureDate.getTime();
     if (!statusOk || !datesOk) throw new HttpError(410, "PASS_EXPIRED");
-    return toDetail(reservation);
+    return detailOf(this.db, reservation);
   }
 
   /** Historial de la reserva, el más reciente primero. */
@@ -1030,7 +1118,7 @@ export class ReceptionService {
   // ── Tablero y habitaciones ──────────────────────────────────────────────────
 
   /** Tablero del día: llegadas, salidas, en casa y ocupación de habitaciones. */
-  async dashboard(dateKey?: string | null): Promise<ReceptionDashboard> {
+  async dashboard(dateKey: string | null | undefined, actorId: string): Promise<ReceptionDashboard> {
     await this.sweepExpiredHolds();
 
     const tz = resolveTimezone();
@@ -1123,6 +1211,13 @@ export class ReceptionService {
         }),
       ]);
 
+    const [arrivalRows, departureRows, inHouseRows, cashSession] = await Promise.all([
+      rowsOf(this.db, arrivals),
+      rowsOf(this.db, departures),
+      rowsOf(this.db, inHouse),
+      currentSummary(this.db, actorId),
+    ]);
+
     return {
       date,
       counts: {
@@ -1134,10 +1229,12 @@ export class ReceptionService {
         totalRooms,
         cleaningRooms,
         readyRooms,
+        balanceDue: inHouseRows.filter((r) => r.balance > 0).length,
       },
-      arrivals: arrivals.map(toRow),
-      departures: departures.map(toRow),
-      inHouse: inHouse.map(toRow),
+      cashSession,
+      arrivals: arrivalRows,
+      departures: departureRows,
+      inHouse: inHouseRows,
       rooms: roomList.map((room) => {
         const stay = room.reservations[0];
         return {
@@ -1280,7 +1377,7 @@ export class ReceptionService {
       include: detailInclude,
     });
     if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
-    return toDetail(reservation);
+    return detailOf(this.db, reservation);
   }
 
   /** 409 `ROOM_TAKEN` si otra reserva activa traslapa el rango en esa habitación. */

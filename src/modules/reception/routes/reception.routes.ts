@@ -3,6 +3,17 @@ import { authenticate, requiresPermission } from "@core/middlewares/auth.middlew
 import { asyncHandler } from "@core/utils/asyncHandler";
 import { registerPath, z } from "@core/swagger/registry";
 import {
+  CashCloseDto,
+  CashOpenDto,
+  CashSessionSummarySchema,
+  CashSessionTableResponseSchema,
+  ChargeDto,
+  ChargeVoidDto,
+  PaymentDto,
+  RefundDto,
+  ReservationAccountSchema,
+  TaxProfileDto,
+  TaxProfileSchema,
   AvailableRoomSchema,
   CompanionDto,
   EarlyCheckInDto,
@@ -28,6 +39,17 @@ import type { ReceptionController } from "../controllers/reception.controller";
 
 const bearer = [{ bearerAuth: [] }];
 const idParam = { in: "path" as const, name: "id", required: true, schema: { type: "string" as const } };
+
+const idempotencyHeader = {
+  in: "header" as const,
+  name: "Idempotency-Key",
+  required: true,
+  description: "8 to 100 letters, digits, - or _. A repeated key returns the first result without duplicating.",
+  schema: { type: "string" as const },
+};
+
+const jsonBody = (schema: Parameters<typeof registerPath>[0] extends infer _T ? never : never) => schema;
+void jsonBody;
 
 export const createReceptionRouter = (controller: ReceptionController): Router => {
   const router = Router();
@@ -435,6 +457,193 @@ export const createReceptionRouter = (controller: ReceptionController): Router =
     },
   });
 
+
+  const chargeIdParam = { in: "path" as const, name: "chargeId", required: true, schema: { type: "string" as const } };
+  const paymentIdParam = { in: "path" as const, name: "paymentId", required: true, schema: { type: "string" as const } };
+  const accountResponse = {
+    description: "Account of the stay",
+    content: { "application/json": { schema: ReservationAccountSchema } },
+  };
+  const bodyOf = (schema: Parameters<typeof z.array>[0]) => ({
+    required: true,
+    content: { "application/json": { schema } },
+  });
+
+  registerPath({
+    method: "get",
+    path: "/reception/reservations/{id}/account",
+    tags: ["Reception"],
+    summary: "Account of the stay: lodging + charges - payments + refunds",
+    description:
+      "Money is a JSON number rounded to 2 decimals, in the reservation currency. " +
+      "`totals.balance` is the single account formula used by every screen.",
+    security: bearer,
+    parameters: [idParam],
+    responses: { 200: accountResponse, 404: { description: "Reservation not found" } },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/charges",
+    tags: ["Reception"],
+    summary: "Add a charge (a DISCOUNT is stored negative; charges are never edited, only voided)",
+    security: bearer,
+    parameters: [idParam],
+    request: { body: bodyOf(ChargeDto) },
+    responses: {
+      201: accountResponse,
+      409: { description: "RESERVATION_LOCKED (cancelled, expired or checked out)" },
+      422: { description: "CHARGE_INVALID_AMOUNT" },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/charges/{chargeId}/void",
+    tags: ["Reception"],
+    summary: "Void a charge with a reason",
+    security: bearer,
+    parameters: [chargeIdParam],
+    request: { body: bodyOf(ChargeVoidDto) },
+    responses: {
+      200: accountResponse,
+      404: { description: "CHARGE_NOT_FOUND" },
+      409: { description: "CHARGE_ALREADY_VOIDED / RESERVATION_LOCKED" },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/payments",
+    tags: ["Reception"],
+    summary: "Record a front-desk payment (cash, card terminal or transfer)",
+    description:
+      "Requires `Idempotency-Key`: a repeated key returns the same account without duplicating. " +
+      "Cash, USD or a currency different from the reservation's need the actor's open cash session " +
+      "(409 `CASH_SESSION_REQUIRED`); the session exchange rate (MXN per USD) is photographed.",
+    security: bearer,
+    parameters: [idParam, idempotencyHeader],
+    request: { body: bodyOf(PaymentDto) },
+    responses: {
+      201: accountResponse,
+      400: { description: "INVALID_IDEMPOTENCY_KEY" },
+      409: { description: "CASH_SESSION_REQUIRED / RESERVATION_LOCKED / IDEMPOTENCY_KEY_REUSED" },
+      422: { description: "PAYMENT_INVALID_AMOUNT" },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/payments/{paymentId}/refund",
+    tags: ["Reception"],
+    summary: "Refund (part of) a payment. Requires `reception.refund`",
+    security: bearer,
+    parameters: [paymentIdParam, idempotencyHeader],
+    request: { body: bodyOf(RefundDto) },
+    responses: {
+      201: accountResponse,
+      400: { description: "INVALID_IDEMPOTENCY_KEY" },
+      404: { description: "PAYMENT_NOT_FOUND" },
+      409: { description: "CASH_SESSION_REQUIRED / IDEMPOTENCY_KEY_REUSED" },
+      422: { description: "REFUND_EXCEEDS_PAYMENT / PAYMENT_INVALID_AMOUNT" },
+    },
+  });
+
+  registerPath({
+    method: "put",
+    path: "/reception/reservations/{id}/tax-profile",
+    tags: ["Reception"],
+    summary: "Create or replace the tax data captured for the reservation (no CFDI stamping)",
+    security: bearer,
+    parameters: [idParam],
+    request: { body: bodyOf(TaxProfileDto) },
+    responses: {
+      200: { description: "Tax profile", content: { "application/json": { schema: TaxProfileSchema } } },
+      404: { description: "Reservation not found" },
+      422: { description: "INVALID_RFC" },
+    },
+  });
+
+  const cashResponse = (status: number) => ({
+    [status]: {
+      description: "Cash session",
+      content: { "application/json": { schema: CashSessionSummarySchema } },
+    },
+  });
+
+  registerPath({
+    method: "get",
+    path: "/reception/cash-sessions/current",
+    tags: ["Reception"],
+    summary: "The actor's open cash session, or null",
+    security: bearer,
+    responses: {
+      200: {
+        description: "Cash session or null",
+        content: { "application/json": { schema: CashSessionSummarySchema.nullable() } },
+      },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/cash-sessions/open",
+    tags: ["Reception"],
+    summary: "Open the actor's cash session with the day's USD rate",
+    security: bearer,
+    request: { body: bodyOf(CashOpenDto) },
+    responses: {
+      ...cashResponse(201),
+      409: { description: "CASH_SESSION_ALREADY_OPEN" },
+      422: { description: "CASH_INVALID_RATE" },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/cash-sessions/{id}/close",
+    tags: ["Reception"],
+    summary: "Close a cash session with the counted cash per currency",
+    description:
+      "Expected = opening + cash payments - cash refunds, per currency. A difference needs " +
+      "`differenceReason`. Only the owner (or `reception.refund`) can close it.",
+    security: bearer,
+    parameters: [idParam],
+    request: { body: bodyOf(CashCloseDto) },
+    responses: {
+      ...cashResponse(200),
+      403: { description: "Not the owner and no `reception.refund`" },
+      409: { description: "CASH_SESSION_CLOSED" },
+      422: { description: "CASH_DIFFERENCE_REASON_REQUIRED" },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/cash-sessions/table",
+    tags: ["Reception"],
+    summary: "Server-side table of cash sessions",
+    description: "Filters: `folio`, `user`, `status`, `openedAt` (range). Sort by folio, user, status, openedAt.",
+    security: bearer,
+    request: { body: bodyOf(ReservedTableQuerySchema) },
+    responses: {
+      200: {
+        description: "Cash sessions page",
+        content: { "application/json": { schema: CashSessionTableResponseSchema } },
+      },
+    },
+  });
+
+  registerPath({
+    method: "get",
+    path: "/reception/cash-sessions/{id}",
+    tags: ["Reception"],
+    summary: "Cash session with its movements",
+    security: bearer,
+    parameters: [idParam],
+    responses: { ...cashResponse(200), 404: { description: "CASH_SESSION_NOT_FOUND" } },
+  });
+
   router.use(authenticate);
 
   router.get(
@@ -551,6 +760,62 @@ export const createReceptionRouter = (controller: ReceptionController): Router =
     "/rooms/available",
     requiresPermission("reception.view"),
     asyncHandler(controller.availableRooms)
+  );
+
+  router.get(
+    "/reservations/:id/account",
+    requiresPermission("reception.view"),
+    asyncHandler(controller.account)
+  );
+  router.post(
+    "/reservations/:id/charges",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.addCharge)
+  );
+  router.post(
+    "/charges/:chargeId/void",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.voidCharge)
+  );
+  router.post(
+    "/reservations/:id/payments",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.recordPayment)
+  );
+  router.post(
+    "/payments/:paymentId/refund",
+    requiresPermission("reception.refund"),
+    asyncHandler(controller.refund)
+  );
+  router.put(
+    "/reservations/:id/tax-profile",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.upsertTaxProfile)
+  );
+  router.get(
+    "/cash-sessions/current",
+    requiresPermission("reception.view"),
+    asyncHandler(controller.currentCash)
+  );
+  router.post(
+    "/cash-sessions/open",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.openCash)
+  );
+  router.post(
+    "/cash-sessions/table",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.cashTable)
+  );
+  router.post(
+    "/cash-sessions/:id/close",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.closeCash)
+  );
+  router.get(
+    "/cash-sessions/:id",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.cashDetail)
   );
 
   return router;

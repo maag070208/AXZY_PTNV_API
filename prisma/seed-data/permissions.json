@@ -1317,5 +1317,16 @@
     ],
     "sensitive": false,
     "sortOrder": 1044
+  },
+  {
+    "key": "reception.refund",
+    "module": "Recepción",
+    "name": "Reembolsar y supervisar caja",
+    "description": "Reembolsar cobros de recepción y cerrar cajas de otros cajeros",
+    "scopes": [
+      "ALL"
+    ],
+    "sensitive": true,
+    "sortOrder": 1045
   }
 ]

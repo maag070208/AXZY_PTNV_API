@@ -58,7 +58,11 @@ export type ReservationEventType =
   | "CHECKED_IN"
   | "CHECKED_OUT"
   | "NO_SHOW"
-  | "ROOM_MOVED";
+  | "ROOM_MOVED"
+  | "PAYMENT_RECORDED"
+  | "PAYMENT_REFUNDED"
+  | "CHARGE_ADDED"
+  | "CHARGE_VOIDED";
 
 export interface ReservationEvent {
   type: ReservationEventType;
