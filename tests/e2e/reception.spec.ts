@@ -2,7 +2,7 @@ import type { APIRequestContext } from "@playwright/test";
 import { test, expect } from "./support/fixtures";
 import { clearReceptionPaymentsE2E, db } from "./support/db";
 import { assertSafeDatabase, E2E_PREFIX, newRunId } from "./support/env";
-import { localDateKey, resolveTimezone } from "@core/utils/timezone";
+import { endOfLocalDay, localDateKey, resolveTimezone, startOfLocalDay } from "@core/utils/timezone";
 
 /**
  * E2E de contrato — módulo de recepción (`/reception`).
@@ -1420,5 +1420,284 @@ test.describe("Recepción — tarifas, cupos, políticas y lista de espera fase 
     };
     expect(typeof dashboard.waitlist.waiting).toBe("number");
     expect("occupancyAlert" in dashboard).toBe(true);
+  });
+});
+
+test.describe("Recepción — cierre del día, reportes e historial fase 6 (E2E)", () => {
+  // El cierre bloquea las escrituras de todos: va en orden y siempre se reabre/borra al terminar.
+  test.describe.configure({ mode: "serial" });
+
+  const deleteTestAudits = async (): Promise<void> => {
+    await db.nightAudit.deleteMany({ where: { notes: { startsWith: E2E_NOTE } } });
+  };
+  test.afterAll(deleteTestAudits);
+
+  type Issue = { code: string; count: number; items: Array<Record<string, unknown>> };
+  type Precheck = { date: string; canClose: boolean; blockers: Issue[]; warnings: Issue[]; metrics: { provisional: boolean } };
+  type Payment = { method: string; currency: string; amount: number };
+  type Metrics = { date: string; noShows: number; payments: Payment[]; provisional: boolean; roomsSold: number };
+  type AuditDetail = { id: string; folio: string; status: string; metrics: Metrics; reopenReason: string | null };
+
+  const transferMxnOf = (payments: Payment[]): number =>
+    payments.filter((p) => p.method === "TRANSFER" && p.currency === "MXN").reduce((sum, p) => sum + p.amount, 0);
+
+  test("permisos: sin reception.audit / reception.reports responde 403", async ({ ctxEmployee, ctxAdmin }) => {
+    const today = todayKey();
+    expect((await ctxEmployee.get(`reception/night-audit/precheck?date=${today}`)).status()).toBe(403);
+    expect((await ctxEmployee.post("reception/night-audit/close", { data: { date: today } })).status()).toBe(403);
+    expect((await ctxEmployee.post("reception/night-audit/table", { data: {} })).status()).toBe(403);
+    expect((await ctxEmployee.get(`reception/reports/kpis?from=${today}&to=${today}`)).status()).toBe(403);
+    expect((await ctxEmployee.get("reception/guests/history?q=e2e")).status()).toBe(403);
+
+    const day = (await (await ctxAdmin.get("reception/business-day")).json()) as { date: string; closed: boolean };
+    expect(day.date).toBe(today);
+    expect(typeof day.closed).toBe("boolean");
+    const dashboard = (await (await ctxAdmin.get("reception/dashboard")).json()) as {
+      businessDay: { date: string; closed: boolean };
+    };
+    expect(dashboard.businessDay.date).toBe(today);
+  });
+
+  test("reportes: validación de rango y KPIs contra los cobros del día", async ({ ctxAdmin }) => {
+    const today = todayKey();
+    const inverted = await ctxAdmin.get(`reception/reports/kpis?from=${today}&to=${plusDays(today, -1)}`);
+    expect(inverted.status()).toBe(422);
+    expect((await inverted.json()).code).toBe("REPORT_RANGE_INVALID");
+    const huge = await ctxAdmin.get(`reception/reports/kpis?from=${plusDays(today, -400)}&to=${today}`);
+    expect(huge.status()).toBe(422);
+    expect((await huge.json()).code).toBe("REPORT_RANGE_TOO_LARGE");
+
+    // Un cobro de hoy por transferencia: el KPI del día debe cuadrar con la tabla de cobros.
+    const res = await createReservation(ctxAdmin, `${GUEST_PREFIX} Kpi ${RUN}`, today, plusDays(today, 1), 500);
+    expect(res.status()).toBe(201);
+    const reservation = (await res.json()) as { id: string };
+    reservationIds.push(reservation.id);
+    const pay = await ctxAdmin.post(`reception/reservations/${reservation.id}/payments`, {
+      headers: { "Idempotency-Key": newKey("kpi") },
+      data: { method: "TRANSFER", amount: 123.45, currency: "MXN", reference: "E2E-KPI" },
+    });
+    expect(pay.status()).toBe(201);
+
+    const report = (await (await ctxAdmin.get(`reception/reports/kpis?from=${today}&to=${today}`)).json()) as {
+      days: Metrics[];
+      payments: Payment[];
+      forecast: unknown[];
+      totals: { roomsAvailable: number };
+    };
+    expect(report.days).toHaveLength(1);
+    const tz = resolveTimezone();
+    const dbSum = await db.reservationPayment.aggregate({
+      _sum: { amount: true },
+      where: {
+        method: "TRANSFER",
+        currency: "MXN",
+        createdAt: { gte: startOfLocalDay(today, tz), lt: endOfLocalDay(today, tz) },
+      },
+    });
+    const expected = Number(dbSum._sum.amount ?? 0);
+    expect(transferMxnOf(report.days[0].payments)).toBeCloseTo(expected, 2);
+    expect(transferMxnOf(report.payments)).toBeCloseTo(expected, 2);
+    expect(report.forecast).toHaveLength(30);
+    expect(report.totals.roomsAvailable).toBeGreaterThan(0);
+  });
+
+  test("historial del huésped: búsqueda mínima y agrupación por email", async ({ ctxAdmin }) => {
+    const short = await ctxAdmin.get("reception/guests/history?q=ab");
+    expect(short.status()).toBe(422);
+    expect((await short.json()).code).toBe("GUEST_SEARCH_TOO_SHORT");
+
+    const today = todayKey();
+    const res = await createReservation(ctxAdmin, `${GUEST_PREFIX} Historial ${RUN}`, today, plusDays(today, 2), 700);
+    expect(res.status()).toBe(201);
+    const reservation = (await res.json()) as { id: string };
+    reservationIds.push(reservation.id);
+
+    const groups = (await (await ctxAdmin.get("reception/guests/history?q=E2E.Recepcion@EXAMPLE")).json()) as Array<{
+      key: string;
+      stays: number;
+      reservations: Array<{ id: string; balance: number; currency: string }>;
+    }>;
+    expect(groups.length).toBeGreaterThanOrEqual(1);
+    expect(groups.length).toBeLessThanOrEqual(20);
+    const group = groups.find((g) => g.key === "email:e2e.recepcion@example.com");
+    expect(group).toBeTruthy();
+    expect(group!.reservations.some((r) => r.id === reservation.id)).toBe(true);
+  });
+
+  test("cierre: precheck con caja abierta, no-shows, bloqueo 409, reapertura", async ({
+    ctxAdmin,
+    ctxManager,
+    ctxEmployee,
+  }) => {
+    const today = todayKey();
+    const initial = (await (await ctxAdmin.get("reception/business-day")).json()) as { closed: boolean };
+    test.skip(initial.closed, "El día de negocio ya está cerrado de verdad");
+
+    const stayRoom = await db.hotelRoom.create({
+      data: { zoneId: zoneId!, typeId: roomTypeId!, number: `${PREFIX}-F6`, status: "AVAILABLE", active: true },
+    });
+    extraRoomIds.push(stayRoom.id);
+
+    // Una llegada que no se presenta y una estancia en casa con cobro.
+    const noShowRes = await createReservation(ctxAdmin, `${GUEST_PREFIX} Cierre-NS ${RUN}`, today, plusDays(today, 1), 1000);
+    expect(noShowRes.status()).toBe(201);
+    const noShowId = ((await noShowRes.json()) as { id: string }).id;
+    reservationIds.push(noShowId);
+    const stayRes = await createReservation(ctxAdmin, `${GUEST_PREFIX} Cierre-Casa ${RUN}`, today, plusDays(today, 1), 800);
+    expect(stayRes.status()).toBe(201);
+    const stayId = ((await stayRes.json()) as { id: string }).id;
+    reservationIds.push(stayId);
+    expect(
+      (await ctxAdmin.post(`reception/reservations/${stayId}/check-in`, { data: { roomId: stayRoom.id } })).status()
+    ).toBe(200);
+    const paid = await ctxAdmin.post(`reception/reservations/${stayId}/payments`, {
+      headers: { "Idempotency-Key": newKey("audit") },
+      data: { method: "TRANSFER", amount: 300, currency: "MXN", reference: "E2E-AUDIT" },
+    });
+    expect(paid.status()).toBe(201);
+
+    // Si hay cajas o llegadas reales, el cierre real afectaría datos ajenos: solo se verifica el precheck.
+    const foreignCash = await db.cashSession.count({
+      where: { status: "OPEN", OR: [{ notes: null }, { NOT: { notes: { startsWith: E2E_NOTE } } }] },
+    });
+    const pre0 = (await (await ctxAdmin.get(`reception/night-audit/precheck?date=${today}`)).json()) as Precheck;
+    const foreignArrivals = (pre0.blockers.find((b) => b.code === "AUDIT_ARRIVALS_PENDING")?.items ?? []).filter(
+      (i) => !String(i.guestName).startsWith(GUEST_PREFIX)
+    );
+    const previousOpen = pre0.blockers.some((b) => b.code === "AUDIT_PREVIOUS_OPEN");
+    expect(pre0.metrics.provisional).toBe(true);
+    expect(pre0.warnings.some((w) => w.code === "BALANCE_DUE")).toBe(true);
+    test.skip(
+      foreignCash > 0 || foreignArrivals.length > 0 || previousOpen,
+      "Hay cajas, llegadas o días previos reales: no se cierra el día en esta base"
+    );
+
+    try {
+      // Caja abierta: bloquea el precheck y el cierre.
+      const opened = await ctxManager.post("reception/cash-sessions/open", {
+        data: { usdRate: 18.5, openingMxn: 100, notes: `${E2E_NOTE} ${RUN}-audit` },
+      });
+      expect(opened.status()).toBe(201);
+      const session = (await opened.json()) as { id: string };
+      const withCash = (await (await ctxAdmin.get(`reception/night-audit/precheck?date=${today}`)).json()) as Precheck;
+      expect(withCash.canClose).toBe(false);
+      expect(withCash.blockers.some((b) => b.code === "AUDIT_CASH_OPEN" && b.count >= 1)).toBe(true);
+      const blockedByCash = await ctxAdmin.post("reception/night-audit/close", {
+        data: { date: today, markNoShows: true, notes: `${E2E_NOTE} ${RUN}` },
+      });
+      expect(blockedByCash.status()).toBe(409);
+      expect((await blockedByCash.json()).code).toBe("AUDIT_CASH_OPEN");
+
+      const sessionDetail = (await (await ctxManager.get(`reception/cash-sessions/${session.id}`)).json()) as {
+        expectedMxn: number;
+        expectedUsd: number;
+      };
+      const closedCash = await ctxManager.post(`reception/cash-sessions/${session.id}/close`, {
+        data: { countedMxn: sessionDetail.expectedMxn, countedUsd: sessionDetail.expectedUsd },
+      });
+      expect(closedCash.status()).toBe(200);
+
+      // Llegada pendiente: bloquea salvo que se pida marcar no-shows.
+      const pending = (await (await ctxAdmin.get(`reception/night-audit/precheck?date=${today}`)).json()) as Precheck;
+      expect(pending.canClose).toBe(false);
+      const arrivals = pending.blockers.find((b) => b.code === "AUDIT_ARRIVALS_PENDING");
+      expect(arrivals?.items.some((i) => i.reservationId === noShowId)).toBe(true);
+      const withFlag = (await (
+        await ctxAdmin.get(`reception/night-audit/precheck?date=${today}&markNoShows=true`)
+      ).json()) as Precheck;
+      expect(withFlag.canClose).toBe(true);
+      const blockedByArrival = await ctxAdmin.post("reception/night-audit/close", {
+        data: { date: today, notes: `${E2E_NOTE} ${RUN}` },
+      });
+      expect(blockedByArrival.status()).toBe(409);
+      expect((await blockedByArrival.json()).code).toBe("AUDIT_ARRIVALS_PENDING");
+
+      // Fecha futura: no se puede cerrar.
+      const future = await ctxAdmin.post("reception/night-audit/close", { data: { date: plusDays(today, 3) } });
+      expect(future.status()).toBe(422);
+      expect((await future.json()).code).toBe("AUDIT_DATE_IN_FUTURE");
+
+      // Cierre con no-shows.
+      const closed = await ctxAdmin.post("reception/night-audit/close", {
+        data: { date: today, markNoShows: true, notes: `${E2E_NOTE} ${RUN}` },
+      });
+      expect(closed.status()).toBe(200);
+      const audit = (await closed.json()) as AuditDetail;
+      expect(audit.status).toBe("CLOSED");
+      expect(audit.folio).toMatch(/^NA-\d{6}$/);
+      expect(audit.metrics.provisional).toBe(false);
+      expect(audit.metrics.noShows).toBeGreaterThanOrEqual(1);
+      expect(audit.metrics.roomsSold).toBeGreaterThanOrEqual(1);
+      const noShow = (await (await ctxAdmin.get(`reception/reservations/${noShowId}`)).json()) as { status: string };
+      expect(noShow.status).toBe("NO_SHOW");
+
+      const day = (await (await ctxAdmin.get("reception/business-day")).json()) as { closed: boolean; auditId?: string };
+      expect(day.closed).toBe(true);
+      expect(day.auditId).toBe(audit.id);
+      const again = await ctxAdmin.post("reception/night-audit/close", {
+        data: { date: today, notes: `${E2E_NOTE} ${RUN}` },
+      });
+      expect(again.status()).toBe(409);
+      expect((await again.json()).code).toBe("AUDIT_ALREADY_CLOSED");
+
+      // Día cerrado: cobros y transiciones responden 409 BUSINESS_DAY_CLOSED; las lecturas siguen.
+      const payClosed = await ctxAdmin.post(`reception/reservations/${stayId}/payments`, {
+        headers: { "Idempotency-Key": newKey("closed") },
+        data: { method: "TRANSFER", amount: 10, currency: "MXN", reference: "E2E-LOCKED" },
+      });
+      expect(payClosed.status()).toBe(409);
+      expect((await payClosed.json()).code).toBe("BUSINESS_DAY_CLOSED");
+      const chargeClosed = await ctxAdmin.post(`reception/reservations/${stayId}/charges`, {
+        data: { type: "EXTRA", description: "E2E", unitAmount: 50 },
+      });
+      expect(chargeClosed.status()).toBe(409);
+      expect((await chargeClosed.json()).code).toBe("BUSINESS_DAY_CLOSED");
+      const checkOutClosed = await ctxAdmin.post(`reception/reservations/${stayId}/check-out`, { data: {} });
+      expect(checkOutClosed.status()).toBe(409);
+      expect((await checkOutClosed.json()).code).toBe("BUSINESS_DAY_CLOSED");
+      const cancelClosed = await ctxAdmin.post(`reception/reservations/${stayId}/cancel`, { data: {} });
+      expect(cancelClosed.status()).toBe(409);
+      expect((await cancelClosed.json()).code).toBe("BUSINESS_DAY_CLOSED");
+      expect((await ctxAdmin.get(`reception/reservations/${stayId}/account`)).status()).toBe(200);
+      const dashboard = (await (await ctxAdmin.get("reception/dashboard")).json()) as {
+        businessDay: { closed: boolean };
+      };
+      expect(dashboard.businessDay.closed).toBe(true);
+
+      // El KPI de un día cerrado sale de la fotografía y cuadra con los cobros.
+      const report = (await (await ctxAdmin.get(`reception/reports/kpis?from=${today}&to=${today}`)).json()) as {
+        days: Metrics[];
+      };
+      expect(report.days[0].provisional).toBe(false);
+      expect(transferMxnOf(report.days[0].payments)).toBeCloseTo(transferMxnOf(audit.metrics.payments), 2);
+      const table = (await (await ctxAdmin.post("reception/night-audit/table", {
+        data: { filters: { status: "CLOSED" } },
+      })).json()) as { data: Array<{ id: string; roomsSold: number | null }> };
+      expect(table.data.find((r) => r.id === audit.id)?.roomsSold).toBe(audit.metrics.roomsSold);
+
+      // Reabrir: exige permiso y motivo; devuelve el día a la operación y borra la fotografía.
+      expect((await ctxEmployee.post(`reception/night-audit/${audit.id}/reopen`, { data: { reason: "E2E" } })).status()).toBe(403);
+      expect((await ctxAdmin.post(`reception/night-audit/${audit.id}/reopen`, { data: { reason: "" } })).status()).toBe(400);
+      const reopened = await ctxAdmin.post(`reception/night-audit/${audit.id}/reopen`, {
+        data: { reason: "E2E reabrir el día" },
+      });
+      expect(reopened.status()).toBe(200);
+      const reopenedBody = (await reopened.json()) as AuditDetail;
+      expect(reopenedBody.status).toBe("REOPENED");
+      expect(reopenedBody.reopenReason).toBe("E2E reabrir el día");
+      expect(await db.dailyMetric.count({ where: { nightAuditId: audit.id } })).toBe(0);
+      expect(((await (await ctxAdmin.get("reception/business-day")).json()) as { closed: boolean }).closed).toBe(false);
+      const notClosed = await ctxAdmin.post(`reception/night-audit/${audit.id}/reopen`, { data: { reason: "E2E otra vez" } });
+      expect(notClosed.status()).toBe(409);
+      expect((await notClosed.json()).code).toBe("AUDIT_NOT_CLOSED");
+      const payOpen = await ctxAdmin.post(`reception/reservations/${stayId}/payments`, {
+        headers: { "Idempotency-Key": newKey("reopened") },
+        data: { method: "TRANSFER", amount: 10, currency: "MXN", reference: "E2E-OPEN" },
+      });
+      expect(payOpen.status()).toBe(201);
+    } finally {
+      // Nunca dejar el día cerrado para el resto de la base de desarrollo.
+      await deleteTestAudits();
+    }
   });
 });

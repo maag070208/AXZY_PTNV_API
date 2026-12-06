@@ -205,6 +205,8 @@ export interface ReceptionDashboard {
   waitlist: { waiting: number; offered: number };
   /** Primer día de los próximos 7 que pasa el umbral de ocupación, o `null`. */
   occupancyAlert: { date: string; percent: number } | null;
+  /** Día de negocio actual y si está cerrado (bloquea cobros y transiciones). */
+  businessDay: { date: string; closed: boolean };
   arrivals: ReservationRow[];
   departures: ReservationRow[];
   inHouse: ReservationRow[];

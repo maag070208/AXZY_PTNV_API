@@ -321,14 +321,16 @@ model User {
   hotelInspections        HotelInspection[]
 
   // Recepción: reservas que capturó esta persona.
-  reservations      Reservation[]        @relation("ReservationCreatedBy")
-  waitlistEntries   WaitlistEntry[]      @relation("WaitlistCreatedBy")
-  reservationEvents ReservationEvent[]   @relation("ReservationEventActor")
-  chargesCreated    ReservationCharge[]  @relation("ChargeCreatedBy")
-  chargesVoided     ReservationCharge[]  @relation("ChargeVoidedBy")
-  paymentsCreated   ReservationPayment[] @relation("PaymentCreatedBy")
-  refundsCreated    PaymentRefund[]      @relation("RefundCreatedBy")
-  cashSessions      CashSession[]        @relation("CashSessionUser")
+  reservations        Reservation[]        @relation("ReservationCreatedBy")
+  waitlistEntries     WaitlistEntry[]      @relation("WaitlistCreatedBy")
+  reservationEvents   ReservationEvent[]   @relation("ReservationEventActor")
+  chargesCreated      ReservationCharge[]  @relation("ChargeCreatedBy")
+  chargesVoided       ReservationCharge[]  @relation("ChargeVoidedBy")
+  paymentsCreated     ReservationPayment[] @relation("PaymentCreatedBy")
+  refundsCreated      PaymentRefund[]      @relation("RefundCreatedBy")
+  cashSessions        CashSession[]        @relation("CashSessionUser")
+  nightAuditsClosed   NightAudit[]         @relation("NightAuditClosedBy")
+  nightAuditsReopened NightAudit[]         @relation("NightAuditReopenedBy")
 
   @@index([deactivatedAt])
   @@map("users")
@@ -3791,4 +3793,52 @@ model ReceptionSettings {
   updatedAt             DateTime @updatedAt
 
   @@map("reception_settings")
+}
+
+enum NightAuditStatus {
+  CLOSED
+  REOPENED
+}
+
+/// Cierre del día de negocio (night audit): uno por día. Cerrado = bloquea cobros y transiciones.
+model NightAudit {
+  id           String           @id @default(uuid())
+  /// `NA-000001` (document_sequences).
+  folio        String           @unique
+  businessDate DateTime         @unique @db.Date
+  status       NightAuditStatus @default(CLOSED)
+  closedById   String
+  closedBy     User             @relation("NightAuditClosedBy", fields: [closedById], references: [id])
+  closedAt     DateTime
+  notes        String?
+  reopenedById String?
+  reopenedBy   User?            @relation("NightAuditReopenedBy", fields: [reopenedById], references: [id])
+  reopenedAt   DateTime?
+  reopenReason String?
+  metric       DailyMetric?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  @@map("night_audits")
+}
+
+/// Fotografía de las métricas del día al cerrarlo (se borra al reabrir).
+model DailyMetric {
+  id             String     @id @default(uuid())
+  businessDate   DateTime   @unique @db.Date
+  nightAuditId   String     @unique
+  nightAudit     NightAudit @relation(fields: [nightAuditId], references: [id], onDelete: Cascade)
+  roomsAvailable Int
+  roomsSold      Int
+  occupancy      Decimal    @db.Decimal(5, 4)
+  roomRevenue    Decimal    @db.Decimal(12, 2)
+  otherRevenue   Decimal    @db.Decimal(12, 2)
+  adr            Decimal    @db.Decimal(12, 2)
+  revpar         Decimal    @db.Decimal(12, 2)
+  usdRate        Decimal?   @db.Decimal(12, 6)
+  /// Desglose completo (por tipo, canal, moneda, método).
+  snapshot       Json
+  createdAt      DateTime   @default(now())
+
+  @@map("daily_metrics")
 }

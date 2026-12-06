@@ -60,6 +60,19 @@ import {
   WaitlistSchema,
   WaitlistTableResponseSchema,
 } from "../models/dto/reception-rates.dto";
+import {
+  BusinessDaySchema,
+  GuestHistorySchema,
+  GuestQuerySchema,
+  KpiQuerySchema,
+  KpiReportSchema,
+  NightAuditCloseDto,
+  NightAuditDetailSchema,
+  NightAuditPrecheckSchema,
+  NightAuditReopenDto,
+  NightAuditTableResponseSchema,
+  PrecheckQuerySchema,
+} from "../models/dto/reception-audit.dto";
 import type { ReceptionController } from "../controllers/reception.controller";
 
 const bearer = [{ bearerAuth: [] }];
@@ -777,6 +790,51 @@ export const createReceptionRouter = (controller: ReceptionController): Router =
     responses: { 200: json(ForecastSchema) },
   });
 
+  // ── Fase 6: cierre del día, reportes e historial del huésped ───────────────
+  reg("get", "/business-day", "Current business day and whether it is closed", {
+    responses: { 200: json(BusinessDaySchema) },
+  });
+  reg("get", "/night-audit/precheck", "Close preconditions for a day (blockers, warnings, metrics)", {
+    description:
+      "Blockers: AUDIT_DATE_IN_FUTURE, AUDIT_ALREADY_CLOSED, AUDIT_PREVIOUS_OPEN, AUDIT_CASH_OPEN, AUDIT_ARRIVALS_PENDING " +
+      "(the last one does not block when `markNoShows=true`). Warnings: PENDING_DEPARTURES, BALANCE_DUE.",
+    request: { query: PrecheckQuerySchema },
+    responses: { 200: json(NightAuditPrecheckSchema) },
+  });
+  reg("post", "/night-audit/close", "Close the business day (reception.audit)", {
+    description:
+      "Stores the daily metrics snapshot and locks money writes and reservation transitions " +
+      "(409 BUSINESS_DAY_CLOSED) while the current day is closed. 409: AUDIT_CASH_OPEN, AUDIT_ARRIVALS_PENDING, " +
+      "AUDIT_PREVIOUS_OPEN, AUDIT_ALREADY_CLOSED. 422: AUDIT_DATE_IN_FUTURE.",
+    request: body(NightAuditCloseDto),
+    responses: { 200: json(NightAuditDetailSchema) },
+  });
+  reg("post", "/night-audit/{id}/reopen", "Reopen a closed day with a reason (reception.audit)", {
+    parameters: [idParam],
+    request: body(NightAuditReopenDto),
+    responses: {
+      200: json(NightAuditDetailSchema),
+      404: { description: "AUDIT_NOT_FOUND" },
+      409: { description: "AUDIT_NOT_CLOSED" },
+    },
+  });
+  reg("post", "/night-audit/table", "Night audit history. Filters: folio, status, businessDate (range)", {
+    request: { body: tableBody },
+    responses: { 200: json(NightAuditTableResponseSchema) },
+  });
+  reg("get", "/night-audit/{id}", "Night audit detail with metrics and cash sessions of the day", {
+    parameters: [idParam],
+    responses: { 200: json(NightAuditDetailSchema), 404: { description: "AUDIT_NOT_FOUND" } },
+  });
+  reg("get", "/reports/kpis", "KPIs for a period (max 366 days; open days are provisional)", {
+    request: { query: KpiQuerySchema },
+    responses: { 200: json(KpiReportSchema), 422: { description: "REPORT_RANGE_INVALID / REPORT_RANGE_TOO_LARGE" } },
+  });
+  reg("get", "/guests/history", "Guest history grouped by email, phone or name (`q` >= 3 characters)", {
+    request: { query: GuestQuerySchema },
+    responses: { 200: json(GuestHistorySchema), 422: { description: "GUEST_SEARCH_TOO_SHORT" } },
+  });
+
   router.use(authenticate);
 
   router.get(
@@ -977,6 +1035,17 @@ export const createReceptionRouter = (controller: ReceptionController): Router =
   router.post("/waitlist", manage, asyncHandler(controller.createWaitlist));
   router.post("/waitlist/:id/cancel", manage, asyncHandler(controller.cancelWaitlist));
   router.get("/occupancy-forecast", view, asyncHandler(controller.occupancyForecast));
+
+  const auditPermission = requiresPermission("reception.audit");
+  const reportsPermission = requiresPermission("reception.reports");
+  router.get("/business-day", view, asyncHandler(controller.businessDay));
+  router.get("/night-audit/precheck", auditPermission, asyncHandler(controller.auditPrecheck));
+  router.post("/night-audit/close", auditPermission, asyncHandler(controller.auditClose));
+  router.post("/night-audit/table", auditPermission, asyncHandler(controller.auditTable));
+  router.post("/night-audit/:id/reopen", auditPermission, asyncHandler(controller.auditReopen));
+  router.get("/night-audit/:id", auditPermission, asyncHandler(controller.auditDetail));
+  router.get("/reports/kpis", reportsPermission, asyncHandler(controller.kpis));
+  router.get("/guests/history", reportsPermission, asyncHandler(controller.guestHistory));
 
   return router;
 };

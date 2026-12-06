@@ -26,6 +26,7 @@ import {
 } from "../models/entity/reception.entity";
 import { dateKeyOf } from "./reservation-rules";
 import { recordReservationEvent } from "./reservation-events";
+import { assertBusinessDayOpen } from "./business-day";
 import { D, convertToAccount, nonNegativeMoney, num, positiveMoney, round2 } from "./money";
 import { loadAccount, toTaxProfile } from "./reception-account";
 import {
@@ -47,9 +48,9 @@ const PAYMENT_LOCKED = ["CANCELLED", "EXPIRED"] as const;
 const MAX_UNIQUE_RETRIES = 2;
 
 /** Folio `PREFIX-000001` consecutivo global (sin reinicio anual: el folio es único). */
-const nextSequenceFolio = async (
+export const nextSequenceFolio = async (
   tx: Tx,
-  type: "PAYMENT" | "CASH_SESSION",
+  type: "PAYMENT" | "CASH_SESSION" | "NIGHT_AUDIT",
   prefix: string
 ): Promise<string> => {
   const rows = await tx.$queryRaw<Array<{ last: number }>>`
@@ -61,7 +62,7 @@ const nextSequenceFolio = async (
   return `${prefix}-${String(Number(rows[0]?.last ?? 1)).padStart(6, "0")}`;
 };
 
-const audit = (
+export const audit = (
   tx: Tx,
   actorId: string,
   action: string,
@@ -114,6 +115,7 @@ export const recordPaymentTx = async (
     }
     return { replayed: true };
   }
+  await assertBusinessDayOpen(tx);
 
   const reservation = await tx.reservation.findUnique({
     where: { id: reservationId },
@@ -183,6 +185,7 @@ export const addChargeTx = async (
   args: { reservationId: string; input: ChargeInput; actorId: string }
 ): Promise<void> => {
   const { reservationId, input, actorId } = args;
+  await assertBusinessDayOpen(tx);
   const reservation = await tx.reservation.findUnique({
     where: { id: reservationId },
     select: { id: true, folio: true, status: true },
@@ -255,6 +258,7 @@ export class ReceptionPaymentsService {
     actorId: string
   ): Promise<ReservationAccount> {
     const { account, reservationId } = await serializable(this.db, async (tx) => {
+      await assertBusinessDayOpen(tx);
       const charge = await tx.reservationCharge.findUnique({
         where: { id: chargeId },
         include: { reservation: { select: { folio: true, status: true } } },
@@ -334,6 +338,7 @@ export class ReceptionPaymentsService {
           }
           return { replayed: true, reservationId, account: await loadAccount(tx, reservationId) };
         }
+        await assertBusinessDayOpen(tx);
 
         const amount = positiveMoney(input.amount);
         const session = await openSessionOf(tx, actorId);

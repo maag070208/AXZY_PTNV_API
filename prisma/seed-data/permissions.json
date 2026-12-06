@@ -1339,5 +1339,27 @@
     ],
     "sensitive": false,
     "sortOrder": 1046
+  },
+  {
+    "key": "reception.audit",
+    "module": "Recepción",
+    "name": "Cierre del día",
+    "description": "Cerrar y reabrir el día de negocio (night audit) de recepción",
+    "scopes": [
+      "ALL"
+    ],
+    "sensitive": true,
+    "sortOrder": 1047
+  },
+  {
+    "key": "reception.reports",
+    "module": "Recepción",
+    "name": "Reportes de recepción",
+    "description": "KPIs de ocupación e ingresos, reportes por periodo e historial del huésped",
+    "scopes": [
+      "ALL"
+    ],
+    "sensitive": false,
+    "sortOrder": 1048
   }
 ]

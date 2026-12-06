@@ -1628,5 +1628,25 @@
     "role": "MANAGER",
     "permission": "reception.rates",
     "scope": "ALL"
+  },
+  {
+    "role": "ADMIN",
+    "permission": "reception.audit",
+    "scope": "ALL"
+  },
+  {
+    "role": "MANAGER",
+    "permission": "reception.audit",
+    "scope": "ALL"
+  },
+  {
+    "role": "ADMIN",
+    "permission": "reception.reports",
+    "scope": "ALL"
+  },
+  {
+    "role": "MANAGER",
+    "permission": "reception.reports",
+    "scope": "ALL"
   }
 ]

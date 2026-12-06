@@ -70,7 +70,9 @@ import {
   resolveStayPricing,
   type ResolvedPricing,
 } from "./reservation-pricing";
-import { cancellationQuote, nightsCharge, policyOf } from "./cancellation";
+import { cancellationQuote, policyOf } from "./cancellation";
+import { noShowTx } from "./reservation-transitions";
+import { assertBusinessDayOpen, businessDayState } from "./business-day";
 import { WaitlistService } from "./waitlist.service";
 import { ReceptionRatesService } from "./reception-rates.service";
 import type {
@@ -523,6 +525,7 @@ export class ReceptionService {
     const minutes = assertHoldMinutes(input.minutes ?? 15);
 
     const detail = await serializable(this.db, async (tx) => {
+      await assertBusinessDayOpen(tx);
       const reservation = await tx.reservation.findUnique({ where: { id } });
       if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       if (reservation.status !== "PENDING") throw new HttpError(409, "RESERVATION_LOCKED");
@@ -568,6 +571,7 @@ export class ReceptionService {
   /** Convierte el apartado en reserva confirmada (pago aprobado). */
   async confirm(id: string, actorId: string): Promise<ReservationDetail> {
     const detail = await serializable(this.db, async (tx) => {
+      await assertBusinessDayOpen(tx);
       const reservation = await tx.reservation.findUnique({ where: { id } });
       if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       if (reservation.status !== "PENDING") throw new HttpError(409, "RESERVATION_LOCKED");
@@ -622,6 +626,7 @@ export class ReceptionService {
     actorId: string
   ): Promise<ReservationDetail> {
     const detail = await serializable(this.db, async (tx) => {
+      await assertBusinessDayOpen(tx);
       const reservation = await tx.reservation.findUnique({ where: { id } });
       if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       assertEditable(reservation.status);
@@ -676,6 +681,7 @@ export class ReceptionService {
   /** Check-out: solo desde `CHECKED_IN`; la habitación queda `CLEANING`. */
   async checkOut(id: string, actorId: string): Promise<ReservationDetail> {
     const detail = await serializable(this.db, async (tx) => {
+      await assertBusinessDayOpen(tx);
       const reservation = await tx.reservation.findUnique({ where: { id } });
       if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       if (reservation.status !== "CHECKED_IN") {
@@ -733,6 +739,7 @@ export class ReceptionService {
     actorId: string
   ): Promise<ReservationDetail> {
     const { detail, roomTypeId } = await serializable(this.db, async (tx) => {
+      await assertBusinessDayOpen(tx);
       const existing = await tx.reservation.findUnique({ where: { id } });
       if (!existing) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       assertEditable(existing.status);
@@ -825,6 +832,7 @@ export class ReceptionService {
     assertPricingExclusive(input.rateId, input.packageId);
 
     const detail = await serializable(this.db, async (tx) => {
+      await assertBusinessDayOpen(tx);
       const folio = await this.nextFolio(tx);
       // Candado del tipo antes que el de la habitación.
       const pre = await tx.hotelRoom.findUnique({ where: { id: input.roomId }, select: { typeId: true } });
@@ -987,6 +995,7 @@ export class ReceptionService {
   async noShow(id: string, input: NoShowInput, actorId: string): Promise<ReservationDetail> {
     const today = dateOnly(localDateKey(new Date(), resolveTimezone()));
     const { detail, roomTypeId } = await serializable(this.db, async (tx) => {
+      await assertBusinessDayOpen(tx);
       const reservation = await tx.reservation.findUnique({ where: { id } });
       if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       if (!EDITABLE_STATUSES.includes(reservation.status)) {
@@ -995,42 +1004,8 @@ export class ReceptionService {
       if (reservation.arrivalDate.getTime() > today.getTime()) {
         throw new HttpError(422, "RESERVATION_NOT_DUE");
       }
-      // Con política (noShowNights > 0) el no-show cobra esas noches al promedio, en la misma transacción.
-      const policy = policyOf(reservation.cancellationPolicy);
-      const noShowAmount = policy
-        ? nightsCharge(
-            policy.noShowNights,
-            D(reservation.totalAmount),
-            nightsBetween(reservation.arrivalDate, reservation.departureDate)
-          )
-        : D(0);
-      if (policy && noShowAmount.greaterThan(0)) {
-        await addChargeTx(tx, {
-          reservationId: id,
-          input: {
-            type: "NO_SHOW",
-            description: `No-show (${policy.name})`,
-            unitAmount: num(noShowAmount),
-          },
-          actorId,
-        });
-      }
-      const updated = await tx.reservation.update({
-        where: { id },
-        data: {
-          status: "NO_SHOW",
-          noShowAt: new Date(),
-          noShowReason: input.reason ?? null,
-          holdExpiresAt: null,
-        },
-        include: detailInclude,
-      });
-      await recordReservationEvent(tx, {
-        reservationId: id,
-        type: "NO_SHOW",
-        actorId,
-        detail: { reason: input.reason ?? null, charge: num(noShowAmount) },
-      });
+      await noShowTx(tx, reservation, input.reason ?? null, actorId);
+      const updated = await tx.reservation.findUniqueOrThrow({ where: { id }, include: detailInclude });
       return { detail: await detailOf(tx, updated), roomTypeId: reservation.roomTypeId };
     });
     void broadcastReservationEvent({ type: "NO_SHOW", ...eventOf(detail, actorId) });
@@ -1045,6 +1020,7 @@ export class ReceptionService {
    */
   async moveRoom(id: string, input: MoveRoomInput, actorId: string): Promise<ReservationDetail> {
     const { detail, releasedTypeId } = await serializable(this.db, async (tx) => {
+      await assertBusinessDayOpen(tx);
       const reservation = await tx.reservation.findUnique({ where: { id } });
       if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
       if (!ACTIVE_STATUSES.includes(reservation.status)) {
@@ -1428,6 +1404,7 @@ export class ReceptionService {
       this.rates.occupancyForecast(7),
     ]);
     const alertDay = forecast.days.find((d) => d.alert);
+    const businessDay = await businessDayState(this.db);
 
     return {
       date,
@@ -1445,6 +1422,7 @@ export class ReceptionService {
       cashSession,
       waitlist,
       occupancyAlert: alertDay ? { date: alertDay.date, percent: alertDay.percent } : null,
+      businessDay: { date: businessDay.date, closed: businessDay.closed },
       arrivals: arrivalRows,
       departures: departureRows,
       inHouse: inHouseRows,

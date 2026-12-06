@@ -223,6 +223,8 @@ const receptionE2EWhere = {
  * los datos fiscales se van en cascada con la reserva.
  */
 export const clearReceptionPaymentsE2E = async (): Promise<void> => {
+  // Un cierre de día de prueba bloquea las escrituras: se borra primero (la fotografía va en cascada).
+  await db.nightAudit.deleteMany({ where: { notes: { startsWith: E2E_PREFIX } } });
   const payments = await db.reservationPayment.findMany({
     where: { reservation: { is: receptionE2EWhere } },
     select: { id: true },

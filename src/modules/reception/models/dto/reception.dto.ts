@@ -470,6 +470,7 @@ export const ReceptionDashboardSchema = registry.register(
     cashSession: CashSessionSummarySchema.nullable(),
     waitlist: z.object({ waiting: z.number(), offered: z.number() }),
     occupancyAlert: z.object({ date: z.string(), percent: z.number() }).nullable(),
+    businessDay: z.object({ date: z.string(), closed: z.boolean() }),
     arrivals: z.array(ReservationRowSchema),
     departures: z.array(ReservationRowSchema),
     inHouse: z.array(ReservationRowSchema),

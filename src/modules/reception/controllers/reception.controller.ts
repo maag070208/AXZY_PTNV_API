@@ -35,16 +35,27 @@ import {
   SettingsDto,
   WaitlistCreateDto,
 } from "../models/dto/reception-rates.dto";
+import {
+  GuestQuerySchema,
+  KpiQuerySchema,
+  NightAuditCloseDto,
+  NightAuditReopenDto,
+  PrecheckQuerySchema,
+} from "../models/dto/reception-audit.dto";
 import { z } from "@core/swagger/registry";
 import type { ReceptionService } from "../services/reception.service";
 import type { ReceptionPaymentsService } from "../services/reception-payments.service";
+import type { NightAuditService } from "../services/night-audit.service";
+import type { ReceptionReportsService } from "../services/reception-reports.service";
 
 const actorId = (req: Request): string => req.user!.id;
 
 export class ReceptionController {
   constructor(
     private readonly service: ReceptionService,
-    private readonly payments: ReceptionPaymentsService
+    private readonly payments: ReceptionPaymentsService,
+    private readonly nightAudit: NightAuditService,
+    private readonly reports: ReceptionReportsService
   ) {}
 
   table = async (req: Request, res: Response): Promise<void> => {
@@ -319,5 +330,44 @@ export class ReceptionController {
 
   cancelWaitlist = async (req: Request, res: Response): Promise<void> => {
     res.json(await this.service.cancelWaitlist(req.params.id, actorId(req)));
+  };
+
+  // ── Fase 6: cierre del día, reportes e historial ───────────────────────────
+
+  businessDay = async (_req: Request, res: Response): Promise<void> => {
+    const state = await this.nightAudit.businessDay();
+    res.json({ date: state.date, closed: state.closed, ...(state.auditId ? { auditId: state.auditId } : {}) });
+  };
+
+  auditPrecheck = async (req: Request, res: Response): Promise<void> => {
+    const query = PrecheckQuerySchema.parse(req.query);
+    res.json(await this.nightAudit.precheck(query.date, query.markNoShows === "true"));
+  };
+
+  auditClose = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.nightAudit.close(NightAuditCloseDto.parse(req.body), actorId(req)));
+  };
+
+  auditReopen = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.nightAudit.reopen(req.params.id, NightAuditReopenDto.parse(req.body), actorId(req)));
+  };
+
+  auditTable = async (req: Request, res: Response): Promise<void> => {
+    const params = parseTableParams(req.body);
+    const { data, total } = await this.nightAudit.table(params);
+    res.json(paginatedTable(params, data, total));
+  };
+
+  auditDetail = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.nightAudit.detail(req.params.id));
+  };
+
+  kpis = async (req: Request, res: Response): Promise<void> => {
+    const { from, to } = KpiQuerySchema.parse(req.query);
+    res.json(await this.reports.kpis(from, to));
+  };
+
+  guestHistory = async (req: Request, res: Response): Promise<void> => {
+    res.json(await this.reports.guestHistory(GuestQuerySchema.parse(req.query).q));
   };
 }
