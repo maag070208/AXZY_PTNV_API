@@ -56,7 +56,9 @@ export type ReservationEventType =
   | "EXPIRED"
   | "UPDATED"
   | "CHECKED_IN"
-  | "CHECKED_OUT";
+  | "CHECKED_OUT"
+  | "NO_SHOW"
+  | "ROOM_MOVED";
 
 export interface ReservationEvent {
   type: ReservationEventType;

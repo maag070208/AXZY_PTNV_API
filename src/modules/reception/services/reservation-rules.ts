@@ -56,3 +56,10 @@ export const assertHoldMinutes = (minutes: number): number => {
 /** Folio del contrato: `PN-00001` (5 dígitos, consecutivo por año). */
 export const reservationFolio = (sequence: number): string =>
   `PN-${String(sequence).padStart(5, "0")}`;
+
+/** Hora "HH:mm" (24 h) del late check-out. */
+export const LATE_CHECKOUT_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Máximo de acompañantes: huéspedes totales menos el titular. */
+export const maxCompanions = (adults: number, children: number): number =>
+  Math.max(0, adults + children - 1);

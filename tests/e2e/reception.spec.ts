@@ -30,6 +30,7 @@ const reservationIds: string[] = [];
 let zoneId: string | null = null;
 let roomTypeId: string | null = null;
 let roomId: string | null = null;
+const extraRoomIds: string[] = [];
 
 test.beforeAll(async () => {
   const zone = await db.hotelZone.create({
@@ -63,7 +64,12 @@ test.afterAll(async () => {
       ],
     },
   });
-  if (roomId) await db.hotelRoom.deleteMany({ where: { id: roomId } });
+  const roomIds = [roomId, ...extraRoomIds].filter((id): id is string => !!id);
+  if (roomIds.length) {
+    await db.hotelHousekeepingTask.deleteMany({ where: { roomId: { in: roomIds } } });
+    await db.hotelRoomStatusChange.deleteMany({ where: { roomId: { in: roomIds } } });
+    await db.hotelRoom.deleteMany({ where: { id: { in: roomIds } } });
+  }
   if (roomTypeId) await db.hotelRoomType.deleteMany({ where: { id: roomTypeId } });
   if (zoneId) await db.hotelZone.deleteMany({ where: { id: zoneId } });
 });
@@ -322,5 +328,270 @@ test.describe("Recepción — reservas (E2E)", () => {
       where: { id: secondReservation.id as string },
     });
     expect(cancelledDb?.status).toBe("CANCELLED");
+  });
+});
+
+test.describe("Recepción — mostrador fase 1 (E2E)", () => {
+  /** Habitación extra AVAILABLE del mismo tipo/zona (se limpia en afterAll). */
+  const makeRoom = async (suffix: string): Promise<string> => {
+    const room = await db.hotelRoom.create({
+      data: {
+        zoneId: zoneId!,
+        typeId: roomTypeId!,
+        number: `${PREFIX}-${suffix}`,
+        status: "AVAILABLE",
+        active: true,
+      },
+    });
+    extraRoomIds.push(room.id);
+    return room.id;
+  };
+
+  const events = async (ctx: APIRequestContext, id: string): Promise<string[]> => {
+    const res = await ctx.get(`reception/reservations/${id}/events`);
+    expect(res.status()).toBe(200);
+    return ((await res.json()) as Array<{ type: string }>).map((e) => e.type);
+  };
+
+  test("walk-in: nace CHECKED_IN, ocupa la habitación y registra historial", async ({ ctxAdmin }) => {
+    const walkRoom = await makeRoom("W1");
+    const res = await ctxAdmin.post("reception/walk-in", {
+      data: {
+        guestName: `${GUEST_PREFIX} Walkin ${RUN}`,
+        adults: 2,
+        children: 0,
+        departureDate: plusDays(todayKey(), 1),
+        roomId: walkRoom,
+        nightlyRate: 800,
+        notes: PREFIX,
+        companions: [{ fullName: `${GUEST_PREFIX} Acompanante` }],
+      },
+    });
+    expect(res.status()).toBe(201);
+    const walkIn = (await res.json()) as { id: string; status: string; channel: string; guests: unknown[] };
+    reservationIds.push(walkIn.id);
+    expect(walkIn.status).toBe("CHECKED_IN");
+    expect(walkIn.channel).toBe("WALK_IN");
+    expect(walkIn.guests).toHaveLength(1);
+    expect((await db.hotelRoom.findUnique({ where: { id: walkRoom } }))?.status).toBe("OCCUPIED");
+    expect(await events(ctxAdmin, walkIn.id)).toEqual(expect.arrayContaining(["CREATED", "CHECKED_IN"]));
+
+    // La misma habitación ya no admite otro walk-in.
+    const again = await ctxAdmin.post("reception/walk-in", {
+      data: {
+        guestName: `${GUEST_PREFIX} Otro ${RUN}`,
+        adults: 1,
+        children: 0,
+        departureDate: plusDays(todayKey(), 1),
+        roomId: walkRoom,
+        nightlyRate: 800,
+        notes: PREFIX,
+      },
+    });
+    expect(again.status()).toBe(409);
+
+    // Dashboard: habitaciones con huésped y contadores nuevos.
+    const dash = (await (await ctxAdmin.get("reception/dashboard")).json()) as {
+      counts: { cleaningRooms: number; readyRooms: number };
+      rooms: Array<{ id: string; reservation: { id: string } | null }>;
+    };
+    expect(typeof dash.counts.cleaningRooms).toBe("number");
+    expect(typeof dash.counts.readyRooms).toBe("number");
+    expect(dash.rooms.find((r) => r.id === walkRoom)?.reservation?.id).toBe(walkIn.id);
+  });
+
+  test("acompañantes: respeta el máximo adultos + niños - 1", async ({ ctxAdmin }) => {
+    const created = await createReservation(
+      ctxAdmin,
+      `${GUEST_PREFIX} Huespedes ${RUN}`,
+      plusDays(todayKey(), 30),
+      plusDays(todayKey(), 31),
+      500
+    );
+    const reservation = (await created.json()) as { id: string; passCode: string };
+    reservationIds.push(reservation.id);
+    expect(reservation.passCode).toMatch(/^\d{6}$/);
+
+    // adults 2 + children 1 → 2 acompañantes como máximo.
+    for (const name of ["Uno", "Dos"]) {
+      const ok = await ctxAdmin.post(`reception/reservations/${reservation.id}/guests`, {
+        data: { fullName: `${GUEST_PREFIX} ${name}` },
+      });
+      expect(ok.status()).toBe(201);
+    }
+    const over = await ctxAdmin.post(`reception/reservations/${reservation.id}/guests`, {
+      data: { fullName: `${GUEST_PREFIX} Tres` },
+    });
+    expect(over.status()).toBe(422);
+    expect((await over.json()).code).toBe("RESERVATION_GUESTS_EXCEEDED");
+
+    const list = (await (await ctxAdmin.get(`reception/reservations/${reservation.id}/guests`)).json()) as Array<{ id: string }>;
+    expect(list).toHaveLength(2);
+    const del = await ctxAdmin.delete(`reception/reservations/${reservation.id}/guests/${list[0].id}`);
+    expect(del.status()).toBe(204);
+    expect(await events(ctxAdmin, reservation.id)).toEqual(
+      expect.arrayContaining(["GUEST_ADDED", "GUEST_REMOVED"])
+    );
+  });
+
+  test("no-show: solo si ya debía llegar y libera la habitación", async ({ ctxAdmin }) => {
+    const noShowRoom = await makeRoom("N1");
+    const future = (await (await ctxAdmin.post("reception/reservations", {
+      data: {
+        guestName: `${GUEST_PREFIX} Futuro ${RUN}`,
+        arrivalDate: plusDays(todayKey(), 40),
+        departureDate: plusDays(todayKey(), 41),
+        roomId: noShowRoom,
+        nightlyRate: 500,
+        notes: PREFIX,
+      },
+    })).json()) as { id: string };
+    reservationIds.push(future.id);
+    const notDue = await ctxAdmin.post(`reception/reservations/${future.id}/no-show`, { data: {} });
+    expect(notDue.status()).toBe(422);
+    expect((await notDue.json()).code).toBe("RESERVATION_NOT_DUE");
+
+    // Llegada hoy: se puede marcar y la habitación queda libre para otra reserva.
+    const today = todayKey();
+    const due = (await (await ctxAdmin.post("reception/reservations", {
+      data: {
+        guestName: `${GUEST_PREFIX} Hoy ${RUN}`,
+        arrivalDate: today,
+        departureDate: plusDays(today, 1),
+        roomId: noShowRoom,
+        nightlyRate: 500,
+        notes: PREFIX,
+      },
+    })).json()) as { id: string };
+    reservationIds.push(due.id);
+    const res = await ctxAdmin.post(`reception/reservations/${due.id}/no-show`, {
+      data: { reason: "No llegó" },
+    });
+    expect(res.status()).toBe(200);
+    const marked = (await res.json()) as { status: string; noShowReason: string };
+    expect(marked.status).toBe("NO_SHOW");
+    expect(marked.noShowReason).toBe("No llegó");
+
+    const reuse = await ctxAdmin.post("reception/reservations", {
+      data: {
+        guestName: `${GUEST_PREFIX} Reuso ${RUN}`,
+        arrivalDate: today,
+        departureDate: plusDays(today, 1),
+        roomId: noShowRoom,
+        nightlyRate: 500,
+        notes: PREFIX,
+      },
+    });
+    expect(reuse.status()).toBe(201);
+    reservationIds.push(((await reuse.json()) as { id: string }).id);
+
+    const again = await ctxAdmin.post(`reception/reservations/${due.id}/no-show`, { data: {} });
+    expect(again.status()).toBe(409);
+    expect((await again.json()).code).toBe("RESERVATION_INVALID_STATUS");
+  });
+
+  test("move-room: con huésped dentro, ensucia la vieja y ocupa la nueva", async ({ ctxAdmin }) => {
+    const from = await makeRoom("M1");
+    const to = await makeRoom("M2");
+    const walk = (await (await ctxAdmin.post("reception/walk-in", {
+      data: {
+        guestName: `${GUEST_PREFIX} Mudanza ${RUN}`,
+        adults: 1,
+        children: 0,
+        departureDate: plusDays(todayKey(), 2),
+        roomId: from,
+        nightlyRate: 700,
+        notes: PREFIX,
+      },
+    })).json()) as { id: string };
+    reservationIds.push(walk.id);
+
+    const same = await ctxAdmin.post(`reception/reservations/${walk.id}/move-room`, { data: { roomId: from } });
+    expect(same.status()).toBe(422);
+    expect((await same.json()).code).toBe("SAME_ROOM");
+
+    const moved = await ctxAdmin.post(`reception/reservations/${walk.id}/move-room`, {
+      data: { roomId: to, reason: "Aire acondicionado" },
+    });
+    expect(moved.status()).toBe(200);
+    expect(((await moved.json()) as { room: { id: string } }).room.id).toBe(to);
+    expect((await db.hotelRoom.findUnique({ where: { id: from } }))?.status).toBe("CLEANING");
+    expect((await db.hotelRoom.findUnique({ where: { id: to } }))?.status).toBe("OCCUPIED");
+    const task = await db.hotelHousekeepingTask.findFirst({ where: { roomId: from, cleaningType: "CHECKOUT" } });
+    expect(task?.status).toBe("PENDING");
+    expect(await events(ctxAdmin, walk.id)).toContain("ROOM_MOVED");
+  });
+
+  test("marcas, pase exprés y check-out con tarea de limpieza", async ({ ctxAdmin }) => {
+    const passRoom = await makeRoom("P1");
+    const today = todayKey();
+    const created = await ctxAdmin.post("reception/reservations", {
+      data: {
+        guestName: `${GUEST_PREFIX} Pase ${RUN}`,
+        arrivalDate: today,
+        departureDate: plusDays(today, 1),
+        roomTypeId,
+        nightlyRate: 600,
+        notes: PREFIX,
+      },
+    });
+    const reservation = (await created.json()) as { id: string; passCode: string; folio: string };
+    reservationIds.push(reservation.id);
+
+    // Marcas.
+    const early = await ctxAdmin.post(`reception/reservations/${reservation.id}/early-check-in`, {
+      data: { enabled: true },
+    });
+    expect(((await early.json()) as { earlyCheckIn: boolean }).earlyCheckIn).toBe(true);
+    const late = await ctxAdmin.post(`reception/reservations/${reservation.id}/late-checkout`, {
+      data: { time: "14:30" },
+    });
+    expect(((await late.json()) as { lateCheckOutTime: string }).lateCheckOutTime).toBe("14:30");
+    const badTime = await ctxAdmin.post(`reception/reservations/${reservation.id}/late-checkout`, {
+      data: { time: "25:99" },
+    });
+    expect(badTime.status()).toBeGreaterThanOrEqual(400);
+
+    // Pase válido hoy; regenerar invalida el anterior.
+    const valid = await ctxAdmin.get(`reception/passes/${reservation.passCode}`);
+    expect(valid.status()).toBe(200);
+    const regen = await ctxAdmin.post(`reception/reservations/${reservation.id}/pass`);
+    expect(regen.status()).toBe(200);
+    const pass = (await regen.json()) as { code: string; folio: string };
+    expect(pass.folio).toBe(reservation.folio);
+    if (pass.code !== reservation.passCode) {
+      expect((await ctxAdmin.get(`reception/passes/${reservation.passCode}`)).status()).toBe(404);
+    }
+    expect((await ctxAdmin.get("reception/passes/abc")).status()).toBe(404);
+
+    // Un pase de una reserva futura existe pero está vencido para hoy: 410.
+    const futureRes = (await (await createReservation(
+      ctxAdmin,
+      `${GUEST_PREFIX} PaseFuturo ${RUN}`,
+      plusDays(today, 20),
+      plusDays(today, 21),
+      500
+    )).json()) as { id: string; passCode: string };
+    reservationIds.push(futureRes.id);
+    expect((await ctxAdmin.get(`reception/passes/${futureRes.passCode}`)).status()).toBe(410);
+
+    // Check-in y check-out: la tarea CHECKOUT nace en el mismo flujo.
+    const checkIn = await ctxAdmin.post(`reception/reservations/${reservation.id}/check-in`, {
+      data: { roomId: passRoom },
+    });
+    expect(checkIn.status()).toBe(200);
+    const checkOut = await ctxAdmin.post(`reception/reservations/${reservation.id}/check-out`, { data: {} });
+    expect(checkOut.status()).toBe(200);
+    const task = await db.hotelHousekeepingTask.findFirst({
+      where: { roomId: passRoom, cleaningType: "CHECKOUT", status: "PENDING" },
+    });
+    expect(task).not.toBeNull();
+
+    const types = await events(ctxAdmin, reservation.id);
+    expect(types).toEqual(
+      expect.arrayContaining(["CREATED", "EARLY_CHECK_IN", "LATE_CHECK_OUT", "PASS_ISSUED", "CHECKED_IN", "CHECKED_OUT"])
+    );
+    // Más reciente primero.
+    expect(types[0]).toBe("CHECKED_OUT");
   });
 });

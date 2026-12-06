@@ -1,9 +1,18 @@
 import { Router } from "express";
 import { authenticate, requiresPermission } from "@core/middlewares/auth.middleware";
 import { asyncHandler } from "@core/utils/asyncHandler";
-import { registerPath } from "@core/swagger/registry";
+import { registerPath, z } from "@core/swagger/registry";
 import {
   AvailableRoomSchema,
+  CompanionDto,
+  EarlyCheckInDto,
+  LateCheckoutDto,
+  MoveRoomDto,
+  NoShowDto,
+  ReservationEventSchema,
+  ReservationGuestSchema,
+  ReservationPassSchema,
+  WalkInDto,
   ReceptionDashboardSchema,
   ReservationCancelDto,
   ReservationCheckInDto,
@@ -262,6 +271,170 @@ export const createReceptionRouter = (controller: ReceptionController): Router =
     },
   });
 
+  const detailOk = {
+    description: "Reservation",
+    content: { "application/json": { schema: ReservationDetailSchema } },
+  };
+  const body = (schema: z.ZodTypeAny) => ({
+    body: { required: true, content: { "application/json": { schema } } },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/walk-in",
+    tags: ["Reception"],
+    summary: "Walk-in: create today's reservation already CHECKED_IN",
+    description:
+      "Creates the reservation (channel WALK_IN, arrival today) and checks it in " +
+      "in one transaction: the room becomes OCCUPIED. No payment (phase 2). " +
+      "409 `ROOM_TAKEN` / `ROOM_NOT_AVAILABLE`, 422 `RESERVATION_GUESTS_EXCEEDED`.",
+    security: bearer,
+    request: body(WalkInDto),
+    responses: { 201: { ...detailOk, description: "Checked-in reservation" } },
+  });
+
+  registerPath({
+    method: "get",
+    path: "/reception/reservations/{id}/guests",
+    tags: ["Reception"],
+    summary: "Companions of a reservation",
+    security: bearer,
+    parameters: [idParam],
+    responses: {
+      200: {
+        description: "Companions",
+        content: { "application/json": { schema: z.array(ReservationGuestSchema) } },
+      },
+    },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/guests",
+    tags: ["Reception"],
+    summary: "Add a companion",
+    description:
+      "Max companions = adults + children - 1 (422 `RESERVATION_GUESTS_EXCEEDED`); " +
+      "409 `RESERVATION_LOCKED` once closed.",
+    security: bearer,
+    parameters: [idParam],
+    request: body(CompanionDto),
+    responses: {
+      201: {
+        description: "Companion",
+        content: { "application/json": { schema: ReservationGuestSchema } },
+      },
+    },
+  });
+
+  registerPath({
+    method: "delete",
+    path: "/reception/reservations/{id}/guests/{guestId}",
+    tags: ["Reception"],
+    summary: "Remove a companion",
+    security: bearer,
+    parameters: [
+      idParam,
+      { in: "path" as const, name: "guestId", required: true, schema: { type: "string" as const } },
+    ],
+    responses: { 204: { description: "Removed" }, 409: { description: "RESERVATION_LOCKED" } },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/no-show",
+    tags: ["Reception"],
+    summary: "Mark a due reservation as no-show (frees the room)",
+    description:
+      "409 `RESERVATION_INVALID_STATUS` unless PENDING/CONFIRMED; " +
+      "422 `RESERVATION_NOT_DUE` if arrival is after today.",
+    security: bearer,
+    parameters: [idParam],
+    request: body(NoShowDto),
+    responses: { 200: detailOk },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/move-room",
+    tags: ["Reception"],
+    summary: "Move the reservation to another room",
+    description:
+      "Rooms are locked in id order. CHECKED_IN: the new room must be AVAILABLE; " +
+      "the old one goes CLEANING with a CHECKOUT task. 409 `ROOM_TAKEN` / " +
+      "`ROOM_NOT_AVAILABLE` / `RESERVATION_INVALID_STATUS`, 422 `SAME_ROOM`.",
+    security: bearer,
+    parameters: [idParam],
+    request: body(MoveRoomDto),
+    responses: { 200: detailOk },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/early-check-in",
+    tags: ["Reception"],
+    summary: "Toggle the early check-in mark",
+    security: bearer,
+    parameters: [idParam],
+    request: body(EarlyCheckInDto),
+    responses: { 200: detailOk, 409: { description: "RESERVATION_INVALID_STATUS" } },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/late-checkout",
+    tags: ["Reception"],
+    summary: "Set or clear the late check-out time (HH:mm)",
+    security: bearer,
+    parameters: [idParam],
+    request: body(LateCheckoutDto),
+    responses: { 200: detailOk, 409: { description: "RESERVATION_INVALID_STATUS" } },
+  });
+
+  registerPath({
+    method: "post",
+    path: "/reception/reservations/{id}/pass",
+    tags: ["Reception"],
+    summary: "Issue (regenerate) the express pass code",
+    security: bearer,
+    parameters: [idParam],
+    responses: {
+      200: {
+        description: "Pass",
+        content: { "application/json": { schema: ReservationPassSchema } },
+      },
+      409: { description: "RESERVATION_INVALID_STATUS" },
+    },
+  });
+
+  registerPath({
+    method: "get",
+    path: "/reception/passes/{code}",
+    tags: ["Reception"],
+    summary: "Reservation of an express pass",
+    description: "404 `PASS_NOT_FOUND`; 410 `PASS_EXPIRED` when not check-in-able today.",
+    security: bearer,
+    parameters: [
+      { in: "path" as const, name: "code", required: true, schema: { type: "string" as const } },
+    ],
+    responses: { 200: detailOk, 404: { description: "PASS_NOT_FOUND" }, 410: { description: "PASS_EXPIRED" } },
+  });
+
+  registerPath({
+    method: "get",
+    path: "/reception/reservations/{id}/events",
+    tags: ["Reception"],
+    summary: "Reservation history (newest first)",
+    security: bearer,
+    parameters: [idParam],
+    responses: {
+      200: {
+        description: "Events",
+        content: { "application/json": { schema: z.array(ReservationEventSchema) } },
+      },
+    },
+  });
+
   router.use(authenticate);
 
   router.get(
@@ -313,6 +486,61 @@ export const createReceptionRouter = (controller: ReceptionController): Router =
     "/reservations/:id/cancel",
     requiresPermission("reception.manage"),
     asyncHandler(controller.cancel)
+  );
+  router.get(
+    "/passes/:code",
+    requiresPermission("reception.view"),
+    asyncHandler(controller.getPass)
+  );
+  router.post(
+    "/walk-in",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.walkIn)
+  );
+  router.get(
+    "/reservations/:id/guests",
+    requiresPermission("reception.view"),
+    asyncHandler(controller.listGuests)
+  );
+  router.post(
+    "/reservations/:id/guests",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.addGuest)
+  );
+  router.delete(
+    "/reservations/:id/guests/:guestId",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.removeGuest)
+  );
+  router.get(
+    "/reservations/:id/events",
+    requiresPermission("reception.view"),
+    asyncHandler(controller.events)
+  );
+  router.post(
+    "/reservations/:id/no-show",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.noShow)
+  );
+  router.post(
+    "/reservations/:id/move-room",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.moveRoom)
+  );
+  router.post(
+    "/reservations/:id/early-check-in",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.earlyCheckIn)
+  );
+  router.post(
+    "/reservations/:id/late-checkout",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.lateCheckout)
+  );
+  router.post(
+    "/reservations/:id/pass",
+    requiresPermission("reception.manage"),
+    asyncHandler(controller.issuePass)
   );
   router.get(
     "/dashboard",

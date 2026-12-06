@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
@@ -12,9 +13,20 @@ import {
 import { assertDateKey, localDateKey, resolveTimezone } from "@core/utils/timezone";
 import { broadcastReservationEvent } from "@core/services/ably";
 import { serializable } from "@modules/inventory/services/transaction";
+import { openCleaningTask } from "@modules/hotel-store/services/housekeeping.service";
+import { inspectionRequiredIn } from "@modules/hotel-store/services/rooms.service";
 import type {
   AvailableRoomRow,
+  CompanionInput,
+  EarlyCheckInInput,
+  LateCheckoutInput,
+  MoveRoomInput,
+  NoShowInput,
   ReceptionDashboard,
+  ReservationEventRow,
+  ReservationGuestRow,
+  ReservationPass,
+  WalkInInput,
   ReservationCancelInput,
   ReservationCheckInInput,
   ReservationCreateInput,
@@ -30,12 +42,16 @@ import {
   assertGuests,
   assertHoldMinutes,
   assertStay,
+  DAY_MS,
+  LATE_CHECKOUT_PATTERN,
+  maxCompanions,
   dateKeyOf,
   dateOnly,
   nightsBetween,
   reservationFolio,
   totalAmountOf,
 } from "./reservation-rules";
+import { recordReservationEvent } from "./reservation-events";
 
 type Tx = Prisma.TransactionClient;
 
@@ -46,7 +62,23 @@ const reservationInclude = {
   createdBy: { select: { id: true, name: true } },
 } as const satisfies Prisma.ReservationInclude;
 
+/** Detalle: además de las relaciones de la fila, los acompañantes. */
+const detailInclude = {
+  ...reservationInclude,
+  guests: { orderBy: { createdAt: "asc" } },
+} as const satisfies Prisma.ReservationInclude;
+
 type ReservationWithRefs = Prisma.ReservationGetPayload<{ include: typeof reservationInclude }>;
+type ReservationWithGuests = Prisma.ReservationGetPayload<{ include: typeof detailInclude }>;
+
+const toGuest = (guest: ReservationWithGuests["guests"][number]): ReservationGuestRow => ({
+  id: guest.id,
+  reservationId: guest.reservationId,
+  fullName: guest.fullName,
+  document: guest.document,
+  isMinor: guest.isMinor,
+  createdAt: guest.createdAt.toISOString(),
+});
 
 /** Fila de la tabla/dashboard (contrato `ReservationRow`). */
 const toRow = (reservation: ReservationWithRefs): ReservationRow => ({
@@ -73,7 +105,7 @@ const toRow = (reservation: ReservationWithRefs): ReservationRow => ({
   createdAt: reservation.createdAt.toISOString(),
 });
 
-const toDetail = (reservation: ReservationWithRefs): ReservationDetail => ({
+const toDetail = (reservation: ReservationWithGuests): ReservationDetail => ({
   ...toRow(reservation),
   guestDocument: reservation.guestDocument,
   channel: reservation.channel,
@@ -85,11 +117,20 @@ const toDetail = (reservation: ReservationWithRefs): ReservationDetail => ({
   checkedOutAt: reservation.checkedOutAt?.toISOString() ?? null,
   cancelledAt: reservation.cancelledAt?.toISOString() ?? null,
   cancelReason: reservation.cancelReason,
+  passCode: reservation.passCode,
+  earlyCheckIn: reservation.earlyCheckIn,
+  lateCheckOutTime: reservation.lateCheckOutTime,
+  noShowAt: reservation.noShowAt?.toISOString() ?? null,
+  noShowReason: reservation.noShowReason,
+  guests: reservation.guests.map(toGuest),
   updatedAt: reservation.updatedAt.toISOString(),
 });
 
 /** Estados desde los que se puede editar, cancelar o hacer check-in. */
 const EDITABLE_STATUSES: ReservationStatusValue[] = ["PENDING", "CONFIRMED"];
+
+/** Estados con la reserva viva (aún sin cerrar). */
+const ACTIVE_STATUSES: ReservationStatusValue[] = ["PENDING", "CONFIRMED", "CHECKED_IN"];
 
 const assertEditable = (status: ReservationStatusValue): void => {
   if (!EDITABLE_STATUSES.includes(status)) throw new HttpError(409, "RESERVATION_LOCKED");
@@ -195,7 +236,7 @@ export class ReceptionService {
     await this.sweepExpiredHolds();
     const reservation = await this.db.reservation.findUnique({
       where: { id },
-      include: reservationInclude,
+      include: detailInclude,
     });
     if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
     return toDetail(reservation);
@@ -246,8 +287,15 @@ export class ReceptionService {
           channel: input.channel ?? null,
           notes: input.notes ?? null,
           createdById: actorId,
+          passCode: await this.generatePassCode(tx),
         },
-        include: reservationInclude,
+        include: detailInclude,
+      });
+      await recordReservationEvent(tx, {
+        reservationId: created.id,
+        type: holdMinutes != null ? "HELD" : "CREATED",
+        actorId,
+        detail: { room: room?.number ?? null, channel: input.channel ?? null },
       });
       return toDetail(created);
     });
@@ -312,7 +360,13 @@ export class ReceptionService {
           channel: input.channel !== undefined ? input.channel : existing.channel,
           notes: input.notes !== undefined ? input.notes : existing.notes,
         },
-        include: reservationInclude,
+        include: detailInclude,
+      });
+      await recordReservationEvent(tx, {
+        reservationId: id,
+        type: "UPDATED",
+        actorId,
+        detail: { fields: Object.keys(input) },
       });
       return toDetail(updated);
     });
@@ -354,7 +408,13 @@ export class ReceptionService {
           roomTypeId: reservation.roomTypeId ?? room.typeId,
           holdExpiresAt: new Date(Date.now() + minutes * 60_000),
         },
-        include: reservationInclude,
+        include: detailInclude,
+      });
+      await recordReservationEvent(tx, {
+        reservationId: id,
+        type: "HELD",
+        actorId,
+        detail: { room: room.number, minutes },
       });
       return toDetail(updated);
     });
@@ -384,8 +444,9 @@ export class ReceptionService {
       const updated = await tx.reservation.update({
         where: { id },
         data: { status: "CONFIRMED", holdExpiresAt: null },
-        include: reservationInclude,
+        include: detailInclude,
       });
+      await recordReservationEvent(tx, { reservationId: id, type: "CONFIRMED", actorId });
       return toDetail(updated);
     });
 
@@ -430,7 +491,7 @@ export class ReceptionService {
           holdExpiresAt: null,
           checkedInAt: new Date(),
         },
-        include: reservationInclude,
+        include: detailInclude,
       });
       await tx.hotelRoom.update({ where: { id: room.id }, data: { status: "OCCUPIED" } });
       await tx.hotelRoomStatusChange.create({
@@ -441,6 +502,12 @@ export class ReceptionService {
           userId: actorId,
           notes: `Check-in ${reservation.folio}`,
         },
+      });
+      await recordReservationEvent(tx, {
+        reservationId: id,
+        type: "CHECKED_IN",
+        actorId,
+        detail: { room: room.number },
       });
       return toDetail(updated);
     });
@@ -461,13 +528,13 @@ export class ReceptionService {
       const updated = await tx.reservation.update({
         where: { id },
         data: { status: "CHECKED_OUT", checkedOutAt: new Date() },
-        include: reservationInclude,
+        include: detailInclude,
       });
 
       if (reservation.roomId) {
         const room = await tx.hotelRoom.findUnique({
           where: { id: reservation.roomId },
-          select: { id: true, status: true },
+          select: { id: true, status: true, typeId: true, zoneId: true },
         });
         if (room && room.status !== "CLEANING") {
           await tx.hotelRoom.update({
@@ -484,7 +551,9 @@ export class ReceptionService {
             },
           });
         }
+        if (room) await this.openCheckoutTask(tx, room);
       }
+      await recordReservationEvent(tx, { reservationId: id, type: "CHECKED_OUT", actorId });
       return toDetail(updated);
     });
 
@@ -497,23 +566,454 @@ export class ReceptionService {
     input: ReservationCancelInput,
     actorId: string
   ): Promise<ReservationDetail> {
-    const existing = await this.db.reservation.findUnique({ where: { id } });
-    if (!existing) throw new HttpError(404, "RESERVATION_NOT_FOUND");
-    assertEditable(existing.status);
+    const detail = await serializable(this.db, async (tx) => {
+      const existing = await tx.reservation.findUnique({ where: { id } });
+      if (!existing) throw new HttpError(404, "RESERVATION_NOT_FOUND");
+      assertEditable(existing.status);
 
-    const updated = await this.db.reservation.update({
-      where: { id },
-      data: {
-        status: "CANCELLED",
-        cancelledAt: new Date(),
-        cancelReason: input.reason ?? null,
-        holdExpiresAt: null,
-      },
-      include: reservationInclude,
+      const updated = await tx.reservation.update({
+        where: { id },
+        data: {
+          status: "CANCELLED",
+          cancelledAt: new Date(),
+          cancelReason: input.reason ?? null,
+          holdExpiresAt: null,
+        },
+        include: detailInclude,
+      });
+      await recordReservationEvent(tx, {
+        reservationId: id,
+        type: "CANCELLED",
+        actorId,
+        detail: { reason: input.reason ?? null },
+      });
+      return toDetail(updated);
     });
-    const detail = toDetail(updated);
     void broadcastReservationEvent({ type: "CANCELLED", ...eventOf(detail, actorId) });
     return detail;
+  }
+
+  // ── Mostrador (fase 1) ─────────────────────────────────────────────────────
+
+  /**
+   * Walk-in: crea la reserva de hoy y la deja CHECKED_IN en la misma transacción
+   * (habitación OCCUPIED). Sin cobro: el pago llega en la fase de pagos.
+   */
+  async walkIn(input: WalkInInput, actorId: string): Promise<ReservationDetail> {
+    const arrival = dateOnly(localDateKey(new Date(), resolveTimezone()));
+    const departure = dateOnly(input.departureDate);
+    const nights = assertStay(arrival, departure);
+    assertGuests(input.adults, input.children, null);
+    const companions = input.companions ?? [];
+    if (companions.length > maxCompanions(input.adults, input.children)) {
+      throw new HttpError(422, "RESERVATION_GUESTS_EXCEEDED");
+    }
+    const totalAmount = totalAmountOf(input.nightlyRate, nights);
+
+    const detail = await serializable(this.db, async (tx) => {
+      const folio = await this.nextFolio(tx);
+      const room = await this.lockRoom(tx, input.roomId);
+      await this.assertRoomFree(tx, room.id, arrival, departure);
+      if (room.status !== "AVAILABLE") throw new HttpError(409, "ROOM_NOT_AVAILABLE");
+
+      const created = await tx.reservation.create({
+        data: {
+          folio,
+          guestName: input.guestName,
+          guestEmail: input.guestEmail ?? null,
+          guestPhone: input.guestPhone ?? null,
+          guestDocument: input.guestDocument ?? null,
+          adults: input.adults,
+          children: input.children,
+          arrivalDate: arrival,
+          departureDate: departure,
+          roomTypeId: room.typeId,
+          roomId: room.id,
+          nightlyRate: input.nightlyRate,
+          totalAmount,
+          status: "CHECKED_IN",
+          checkedInAt: new Date(),
+          channel: "WALK_IN",
+          notes: input.notes ?? null,
+          createdById: actorId,
+          guests: {
+            create: companions.map((c: CompanionInput) => ({
+              fullName: c.fullName,
+              document: c.document ?? null,
+              isMinor: c.isMinor ?? false,
+            })),
+          },
+        },
+        include: detailInclude,
+      });
+      await tx.hotelRoom.update({ where: { id: room.id }, data: { status: "OCCUPIED" } });
+      await tx.hotelRoomStatusChange.create({
+        data: {
+          roomId: room.id,
+          from: room.status,
+          to: "OCCUPIED",
+          userId: actorId,
+          notes: `Walk-in ${folio}`,
+        },
+      });
+      await recordReservationEvent(tx, {
+        reservationId: created.id,
+        type: "CREATED",
+        actorId,
+        detail: { walkIn: true, room: room.number },
+      });
+      await recordReservationEvent(tx, {
+        reservationId: created.id,
+        type: "CHECKED_IN",
+        actorId,
+        detail: { room: room.number, walkIn: true },
+      });
+      return toDetail(created);
+    });
+
+    void broadcastReservationEvent({ type: "CHECKED_IN", ...eventOf(detail, actorId) });
+    return detail;
+  }
+
+  // ── Acompañantes ───────────────────────────────────────────────────────────
+
+  async listGuests(reservationId: string): Promise<ReservationGuestRow[]> {
+    const reservation = await this.db.reservation.findUnique({
+      where: { id: reservationId },
+      select: { id: true, guests: { orderBy: { createdAt: "asc" } } },
+    });
+    if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
+    return reservation.guests.map(toGuest);
+  }
+
+  async addGuest(
+    reservationId: string,
+    input: CompanionInput,
+    actorId: string
+  ): Promise<ReservationGuestRow> {
+    const guest = await serializable(this.db, async (tx) => {
+      const reservation = await tx.reservation.findUnique({ where: { id: reservationId } });
+      if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
+      if (!ACTIVE_STATUSES.includes(reservation.status)) {
+        throw new HttpError(409, "RESERVATION_LOCKED");
+      }
+      const current = await tx.reservationGuest.count({ where: { reservationId } });
+      if (current + 1 > maxCompanions(reservation.adults, reservation.children)) {
+        throw new HttpError(422, "RESERVATION_GUESTS_EXCEEDED");
+      }
+      const created = await tx.reservationGuest.create({
+        data: {
+          reservationId,
+          fullName: input.fullName,
+          document: input.document ?? null,
+          isMinor: input.isMinor ?? false,
+        },
+      });
+      await recordReservationEvent(tx, {
+        reservationId,
+        type: "GUEST_ADDED",
+        actorId,
+        detail: { fullName: created.fullName, isMinor: created.isMinor },
+      });
+      return created;
+    });
+    await this.announceUpdated(reservationId, actorId);
+    return toGuest(guest);
+  }
+
+  async removeGuest(reservationId: string, guestId: string, actorId: string): Promise<void> {
+    await serializable(this.db, async (tx) => {
+      const reservation = await tx.reservation.findUnique({ where: { id: reservationId } });
+      if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
+      if (!ACTIVE_STATUSES.includes(reservation.status)) {
+        throw new HttpError(409, "RESERVATION_LOCKED");
+      }
+      const guest = await tx.reservationGuest.findFirst({ where: { id: guestId, reservationId } });
+      if (!guest) throw new HttpError(404, "RESERVATION_GUEST_NOT_FOUND");
+      await tx.reservationGuest.delete({ where: { id: guestId } });
+      await recordReservationEvent(tx, {
+        reservationId,
+        type: "GUEST_REMOVED",
+        actorId,
+        detail: { fullName: guest.fullName },
+      });
+    });
+    await this.announceUpdated(reservationId, actorId);
+  }
+
+  // ── No-show, cambio de habitación y marcas ─────────────────────────────────
+
+  /** No-show: solo PENDING/CONFIRMED que ya debieron llegar; libera la habitación. */
+  async noShow(id: string, input: NoShowInput, actorId: string): Promise<ReservationDetail> {
+    const today = dateOnly(localDateKey(new Date(), resolveTimezone()));
+    const detail = await serializable(this.db, async (tx) => {
+      const reservation = await tx.reservation.findUnique({ where: { id } });
+      if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
+      if (!EDITABLE_STATUSES.includes(reservation.status)) {
+        throw new HttpError(409, "RESERVATION_INVALID_STATUS");
+      }
+      if (reservation.arrivalDate.getTime() > today.getTime()) {
+        throw new HttpError(422, "RESERVATION_NOT_DUE");
+      }
+      const updated = await tx.reservation.update({
+        where: { id },
+        data: {
+          status: "NO_SHOW",
+          noShowAt: new Date(),
+          noShowReason: input.reason ?? null,
+          holdExpiresAt: null,
+        },
+        include: detailInclude,
+      });
+      await recordReservationEvent(tx, {
+        reservationId: id,
+        type: "NO_SHOW",
+        actorId,
+        detail: { reason: input.reason ?? null },
+      });
+      return toDetail(updated);
+    });
+    void broadcastReservationEvent({ type: "NO_SHOW", ...eventOf(detail, actorId) });
+    return detail;
+  }
+
+  /**
+   * Cambia la reserva de habitación. Candado de ambas habitaciones en orden de
+   * id. Si ya está CHECKED_IN: la nueva debe estar AVAILABLE; la anterior pasa a
+   * CLEANING con tarea CHECKOUT y la nueva a OCCUPIED.
+   */
+  async moveRoom(id: string, input: MoveRoomInput, actorId: string): Promise<ReservationDetail> {
+    const detail = await serializable(this.db, async (tx) => {
+      const reservation = await tx.reservation.findUnique({ where: { id } });
+      if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
+      if (!ACTIVE_STATUSES.includes(reservation.status)) {
+        throw new HttpError(409, "RESERVATION_INVALID_STATUS");
+      }
+      if (reservation.roomId === input.roomId) throw new HttpError(422, "SAME_ROOM");
+
+      const locked = await this.lockRoomsOrdered(
+        tx,
+        reservation.roomId ? [reservation.roomId, input.roomId] : [input.roomId],
+        [input.roomId]
+      );
+      const target = locked.get(input.roomId)!;
+      const previous = reservation.roomId ? (locked.get(reservation.roomId) ?? null) : null;
+
+      await this.assertRoomFree(
+        tx,
+        target.id,
+        reservation.arrivalDate,
+        reservation.departureDate,
+        reservation.id
+      );
+
+      // El tipo de la habitación nueva debe caber a todos los huéspedes.
+      const targetType = await tx.hotelRoomType.findUnique({
+        where: { id: target.typeId },
+        select: { capacity: true },
+      });
+      assertGuests(reservation.adults, reservation.children, targetType?.capacity);
+
+      const checkedIn = reservation.status === "CHECKED_IN";
+      if (checkedIn && target.status !== "AVAILABLE") {
+        throw new HttpError(409, "ROOM_NOT_AVAILABLE");
+      }
+
+      const updated = await tx.reservation.update({
+        where: { id },
+        data: { roomId: target.id, roomTypeId: target.typeId },
+        include: detailInclude,
+      });
+
+      if (checkedIn) {
+        await tx.hotelRoom.update({ where: { id: target.id }, data: { status: "OCCUPIED" } });
+        await tx.hotelRoomStatusChange.create({
+          data: {
+            roomId: target.id,
+            from: target.status,
+            to: "OCCUPIED",
+            userId: actorId,
+            notes: `Move ${reservation.folio}`,
+          },
+        });
+        if (previous) {
+          if (previous.status !== "CLEANING") {
+            await tx.hotelRoom.update({ where: { id: previous.id }, data: { status: "CLEANING" } });
+            await tx.hotelRoomStatusChange.create({
+              data: {
+                roomId: previous.id,
+                from: previous.status,
+                to: "CLEANING",
+                userId: actorId,
+                notes: `Move ${reservation.folio}`,
+              },
+            });
+          }
+          const zone = await tx.hotelRoom.findUnique({
+            where: { id: previous.id },
+            select: { zoneId: true },
+          });
+          if (zone) {
+            await this.openCheckoutTask(tx, {
+              id: previous.id,
+              typeId: previous.typeId,
+              zoneId: zone.zoneId,
+            });
+          }
+        }
+      }
+
+      await recordReservationEvent(tx, {
+        reservationId: id,
+        type: "ROOM_MOVED",
+        actorId,
+        detail: {
+          fromRoom: previous?.number ?? null,
+          toRoom: target.number,
+          fromRoomId: previous?.id ?? null,
+          toRoomId: target.id,
+          reason: input.reason ?? null,
+        },
+      });
+      return toDetail(updated);
+    });
+    void broadcastReservationEvent({ type: "ROOM_MOVED", ...eventOf(detail, actorId) });
+    return detail;
+  }
+
+  /** Marca de early check-in (el cargo llega en la fase de pagos). */
+  async setEarlyCheckIn(
+    id: string,
+    input: EarlyCheckInInput,
+    actorId: string
+  ): Promise<ReservationDetail> {
+    const detail = await serializable(this.db, async (tx) => {
+      const reservation = await tx.reservation.findUnique({ where: { id } });
+      if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
+      if (!ACTIVE_STATUSES.includes(reservation.status)) {
+        throw new HttpError(409, "RESERVATION_INVALID_STATUS");
+      }
+      const updated = await tx.reservation.update({
+        where: { id },
+        data: { earlyCheckIn: input.enabled },
+        include: detailInclude,
+      });
+      await recordReservationEvent(tx, {
+        reservationId: id,
+        type: "EARLY_CHECK_IN",
+        actorId,
+        detail: { enabled: input.enabled },
+      });
+      return toDetail(updated);
+    });
+    void broadcastReservationEvent({ type: "UPDATED", ...eventOf(detail, actorId) });
+    return detail;
+  }
+
+  /** Marca de late check-out "HH:mm" (el cargo llega en la fase de pagos). */
+  async setLateCheckout(
+    id: string,
+    input: LateCheckoutInput,
+    actorId: string
+  ): Promise<ReservationDetail> {
+    if (input.time !== null && !LATE_CHECKOUT_PATTERN.test(input.time)) {
+      throw new HttpError(422, "VALIDATION_ERROR");
+    }
+    const detail = await serializable(this.db, async (tx) => {
+      const reservation = await tx.reservation.findUnique({ where: { id } });
+      if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
+      if (reservation.status !== "CONFIRMED" && reservation.status !== "CHECKED_IN") {
+        throw new HttpError(409, "RESERVATION_INVALID_STATUS");
+      }
+      const updated = await tx.reservation.update({
+        where: { id },
+        data: { lateCheckOutTime: input.time },
+        include: detailInclude,
+      });
+      await recordReservationEvent(tx, {
+        reservationId: id,
+        type: "LATE_CHECK_OUT",
+        actorId,
+        detail: { time: input.time },
+      });
+      return toDetail(updated);
+    });
+    void broadcastReservationEvent({ type: "UPDATED", ...eventOf(detail, actorId) });
+    return detail;
+  }
+
+  // ── Pase exprés ────────────────────────────────────────────────────────────
+
+  /** Genera (o regenera) el código del pase; la reserva debe estar activa antes del check-in. */
+  async issuePass(id: string, actorId: string): Promise<ReservationPass> {
+    const { pass, detailId } = await serializable(this.db, async (tx) => {
+      const reservation = await tx.reservation.findUnique({ where: { id } });
+      if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
+      if (!EDITABLE_STATUSES.includes(reservation.status)) {
+        throw new HttpError(409, "RESERVATION_INVALID_STATUS");
+      }
+      const code = await this.generatePassCode(tx);
+      await tx.reservation.update({ where: { id }, data: { passCode: code } });
+      await recordReservationEvent(tx, { reservationId: id, type: "PASS_ISSUED", actorId });
+      return {
+        detailId: id,
+        pass: {
+          code,
+          folio: reservation.folio,
+          validFrom: dateKeyOf(reservation.arrivalDate),
+          validTo: dateKeyOf(reservation.departureDate),
+        } satisfies ReservationPass,
+      };
+    });
+    await this.announceUpdated(detailId, actorId);
+    return pass;
+  }
+
+  /**
+   * Reserva de un pase. 404 si no existe; 410 si existe pero hoy no se puede
+   * hacer check-in con ella (estado, fechas o apartado vencido).
+   */
+  async getPass(code: string): Promise<ReservationDetail> {
+    await this.sweepExpiredHolds();
+    const reservation = /^\d{6}$/.test(code)
+      ? await this.db.reservation.findUnique({ where: { passCode: code }, include: detailInclude })
+      : null;
+    if (!reservation) throw new HttpError(404, "PASS_NOT_FOUND");
+
+    const today = dateOnly(localDateKey(new Date(), resolveTimezone())).getTime();
+    const statusOk =
+      reservation.status === "CONFIRMED" ||
+      (reservation.status === "PENDING" &&
+        reservation.holdExpiresAt != null &&
+        reservation.holdExpiresAt.getTime() > Date.now());
+    const datesOk =
+      reservation.arrivalDate.getTime() <= today && today < reservation.departureDate.getTime();
+    if (!statusOk || !datesOk) throw new HttpError(410, "PASS_EXPIRED");
+    return toDetail(reservation);
+  }
+
+  /** Historial de la reserva, el más reciente primero. */
+  async events(id: string): Promise<ReservationEventRow[]> {
+    const reservation = await this.db.reservation.findUnique({ where: { id }, select: { id: true } });
+    if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
+    const rows = await this.db.reservationEvent.findMany({
+      where: { reservationId: id },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      include: { actor: { select: { id: true, name: true } } },
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      type: row.type,
+      detail: row.detail,
+      actor: row.actor ? { id: row.actor.id, name: row.actor.name } : null,
+      createdAt: row.createdAt.toISOString(),
+    }));
+  }
+
+  /** Avisa por Ably que la reserva cambió (huéspedes, marcas, pase). */
+  private async announceUpdated(reservationId: string, actorId: string): Promise<void> {
+    const detail = await this.loadDetail(reservationId);
+    void broadcastReservationEvent({ type: "UPDATED", ...eventOf(detail, actorId) });
   }
 
   // ── Catálogos ───────────────────────────────────────────────────────────────
@@ -537,8 +1037,20 @@ export class ReceptionService {
     const date = dateKey ? assertDateKey(dateKey) : localDateKey(new Date(), tz);
     const day = dateOnly(date);
 
-    const [arrivals, departures, inHouse, totalRooms, availableRooms, occupiedRooms] =
-      await this.db.$transaction([
+    const dayEnd = new Date(day.getTime() + DAY_MS);
+
+    const [
+      arrivals,
+      departures,
+      inHouse,
+      totalRooms,
+      availableRooms,
+      occupiedRooms,
+      cleaningRooms,
+      readyRooms,
+      roomList,
+      tasks,
+    ] = await this.db.$transaction([
         this.db.reservation.findMany({
           where: {
             status: { in: ["PENDING", "CONFIRMED"] },
@@ -560,6 +1072,55 @@ export class ReceptionService {
         this.db.hotelRoom.count({ where: { active: true } }),
         this.db.hotelRoom.count({ where: { active: true, status: "AVAILABLE" } }),
         this.db.hotelRoom.count({ where: { active: true, status: "OCCUPIED" } }),
+        this.db.hotelRoom.count({ where: { active: true, status: "CLEANING" } }),
+        // Lista para vender: AVAILABLE y sin ocupación activa en el día.
+        this.db.hotelRoom.count({
+          where: {
+            active: true,
+            status: "AVAILABLE",
+            NOT: {
+              reservations: {
+                some: {
+                  arrivalDate: { lt: dayEnd },
+                  departureDate: { gt: day },
+                  OR: [
+                    { status: { in: ["CONFIRMED", "CHECKED_IN"] } },
+                    { status: "PENDING", holdExpiresAt: { gt: new Date() } },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+        this.db.hotelRoom.findMany({
+          where: { active: true },
+          orderBy: { number: "asc" },
+          select: {
+            id: true,
+            number: true,
+            status: true,
+            type: { select: { name: true } },
+            zone: { select: { name: true } },
+            reservations: {
+              where: { status: "CHECKED_IN" },
+              take: 1,
+              orderBy: { checkedInAt: "desc" },
+              select: { id: true, folio: true, guestName: true, departureDate: true },
+            },
+          },
+        }),
+        // Tareas de limpieza sin terminar (las atrasadas también cuentan).
+        this.db.hotelHousekeepingTask.findMany({
+          where: { status: { in: ["PENDING", "IN_PROGRESS"] } },
+          orderBy: [{ date: "asc" }],
+          select: {
+            id: true,
+            status: true,
+            cleaningType: true,
+            room: { select: { number: true } },
+            assignedTo: { select: { id: true, name: true } },
+          },
+        }),
       ]);
 
     return {
@@ -571,10 +1132,39 @@ export class ReceptionService {
         availableRooms,
         occupiedRooms,
         totalRooms,
+        cleaningRooms,
+        readyRooms,
       },
       arrivals: arrivals.map(toRow),
       departures: departures.map(toRow),
       inHouse: inHouse.map(toRow),
+      rooms: roomList.map((room) => {
+        const stay = room.reservations[0];
+        return {
+          id: room.id,
+          number: room.number,
+          type: room.type.name,
+          zone: room.zone.name,
+          status: room.status,
+          reservation: stay
+            ? {
+                id: stay.id,
+                folio: stay.folio,
+                guestName: stay.guestName,
+                departureDate: dateKeyOf(stay.departureDate),
+              }
+            : null,
+        };
+      }),
+      housekeeping: tasks.map((task) => ({
+        id: task.id,
+        roomNumber: task.room.number,
+        status: task.status,
+        cleaningType: task.cleaningType,
+        assignedTo: task.assignedTo
+          ? { id: task.assignedTo.id, name: task.assignedTo.name }
+          : null,
+      })),
     };
   }
 
@@ -632,14 +1222,65 @@ export class ReceptionService {
   // ── Internos ────────────────────────────────────────────────────────────────
 
   /** Toma el candado de la habitación (evita dos apartados simultáneos). */
-  private async lockRoom(tx: Tx, roomId: string) {
+  private async lockRoom(tx: Tx, roomId: string, requireActive = true) {
     await tx.$queryRaw`SELECT "id" FROM "hotel_rooms" WHERE "id" = ${roomId} FOR UPDATE`;
     const room = await tx.hotelRoom.findUnique({
       where: { id: roomId },
       select: { id: true, number: true, typeId: true, active: true, status: true },
     });
-    if (!room || !room.active) throw new HttpError(404, "ROOM_NOT_FOUND");
+    if (!room || (requireActive && !room.active)) throw new HttpError(404, "ROOM_NOT_FOUND");
     return room;
+  }
+
+  /**
+   * Candado de varias habitaciones en orden de id: dos operaciones que toquen
+   * las mismas habitaciones las toman en el mismo orden y no se bloquean en cruz.
+   */
+  private async lockRoomsOrdered(tx: Tx, roomIds: string[], activeIds: string[]) {
+    const locked = new Map<string, Awaited<ReturnType<ReceptionService["lockRoom"]>>>();
+    for (const id of [...new Set(roomIds)].sort()) {
+      locked.set(id, await this.lockRoom(tx, id, activeIds.includes(id)));
+    }
+    return locked;
+  }
+
+  /** Código de pase de 6 dígitos que no usa ninguna otra reserva. */
+  private async generatePassCode(tx: Tx): Promise<string> {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+      const taken = await tx.reservation.findUnique({
+        where: { passCode: code },
+        select: { id: true },
+      });
+      if (!taken) return code;
+    }
+    throw new HttpError(409, "CONCURRENT_UPDATE");
+  }
+
+  /**
+   * Tarea de limpieza CHECKOUT de la habitación, en la misma transacción. Si ya
+   * hay una abierta no se duplica (el check-out no debe fallar por eso).
+   */
+  private async openCheckoutTask(
+    tx: Tx,
+    room: { id: string; typeId: string; zoneId: string }
+  ): Promise<void> {
+    const open = await tx.hotelHousekeepingTask.findFirst({
+      where: { roomId: room.id, status: { in: ["PENDING", "IN_PROGRESS"] } },
+      select: { id: true },
+    });
+    if (open) return;
+    await openCleaningTask(tx, room, "CHECKOUT", (r) => inspectionRequiredIn(tx, r));
+  }
+
+  /** Detalle sin barrido (para respuestas tras una escritura). */
+  private async loadDetail(id: string): Promise<ReservationDetail> {
+    const reservation = await this.db.reservation.findUnique({
+      where: { id },
+      include: detailInclude,
+    });
+    if (!reservation) throw new HttpError(404, "RESERVATION_NOT_FOUND");
+    return toDetail(reservation);
   }
 
   /** 409 `ROOM_TAKEN` si otra reserva activa traslapa el rango en esa habitación. */
@@ -674,11 +1315,21 @@ export class ReceptionService {
     if (expired.length === 0) return;
 
     for (const reservation of expired) {
-      const result = await this.db.reservation.updateMany({
-        where: { id: reservation.id, status: "PENDING" },
-        data: { status: "EXPIRED" },
+      // El cambio de estado y su evento van en la misma transacción.
+      const changed = await this.db.$transaction(async (tx) => {
+        const result = await tx.reservation.updateMany({
+          where: { id: reservation.id, status: "PENDING" },
+          data: { status: "EXPIRED" },
+        });
+        if (result.count === 0) return false;
+        await recordReservationEvent(tx, {
+          reservationId: reservation.id,
+          type: "EXPIRED",
+          actorId: null,
+        });
+        return true;
       });
-      if (result.count === 0) continue;
+      if (!changed) continue;
       void broadcastReservationEvent({
         type: "EXPIRED",
         actorId: null,

@@ -226,6 +226,7 @@ export const clearReceptionE2E = async (): Promise<number> => {
   });
   const roomIds = rooms.map((room) => room.id);
   if (roomIds.length > 0) {
+    await db.hotelHousekeepingTask.deleteMany({ where: { roomId: { in: roomIds } } });
     await db.hotelRoomStatusChange.deleteMany({ where: { roomId: { in: roomIds } } });
     await db.hotelRoom.deleteMany({ where: { id: { in: roomIds } } });
   }

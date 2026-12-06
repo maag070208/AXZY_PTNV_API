@@ -32,6 +32,77 @@ export type CleaningStartedHook = (
 ) => Promise<void>;
 
 /**
+ * Opens a cleaning task inside the caller's transaction (kit, kit alert and inspection
+ * resolved like the room flow). Shared by housekeeping and reception check-out.
+ */
+export async function openCleaningTask(
+  tx: Prisma.TransactionClient,
+  room: { id: string; typeId: string; zoneId: string },
+  cleaningType: CleaningType,
+  inspectionRequired: (room: { typeId: string; zoneId: string }) => Promise<boolean>
+) {
+  const open = await tx.hotelHousekeepingTask.findFirst({
+    where: { roomId: room.id, status: { in: [...OPEN_TASK] } },
+    select: { id: true },
+  });
+  if (open) throw new HttpError(409, "HOTEL_TASK_OPEN_EXISTS");
+
+  const type = await tx.hotelRoomType.findUnique({
+    where: { id: room.typeId },
+    select: { kitId: true, kit: { select: { id: true, active: true, lines: true } } },
+  });
+  const kitActive = !!type?.kit?.active;
+  const requiresInspection = await inspectionRequired({ typeId: room.typeId, zoneId: room.zoneId });
+
+  let lines: MovementLineInput[] = [];
+  const kitAlert = cleaningType !== "TURNDOWN" && !kitActive;
+  if (kitActive && type?.kit && cleaningType !== "TURNDOWN") {
+    const lastAt = await lastFinishedByProduct(tx, room.id);
+    const applicable = resolveKitLines(
+      type.kit.lines.map((l) => ({
+        productId: l.productId,
+        quantity: Number(l.quantity),
+        frequency: l.frequency as HotelKitFrequency,
+        everyNDays: l.everyNDays,
+      })),
+      KIT_CLEANING[cleaningType],
+      lastAt,
+      new Date()
+    );
+    lines = applicable.map((l) => ({ productId: l.productId, quantity: l.quantity }));
+  }
+
+  return tx.hotelHousekeepingTask.create({
+    data: {
+      roomId: room.id,
+      cleaningType,
+      requiresInspection,
+      kitId: kitActive ? type!.kit!.id : null,
+      kitAlert,
+      lines: {
+        create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity!, source: "KIT" })),
+      },
+    },
+    include: { lines: true },
+  });
+}
+
+async function lastFinishedByProduct(tx: Prisma.TransactionClient, roomId: string): Promise<Map<string, Date>> {
+  const lines = await tx.hotelTaskLine.findMany({
+    where: { task: { roomId, status: "FINISHED" } },
+    select: { productId: true, task: { select: { finishedAt: true } } },
+  });
+  const last = new Map<string, Date>();
+  for (const line of lines) {
+    const at = line.task.finishedAt;
+    if (!at) continue;
+    const current = last.get(line.productId);
+    if (!current || at > current) last.set(line.productId, at);
+  }
+  return last;
+}
+
+/**
  * Housekeeping tasks (M5): created with the room change, assigned to a housekeeper
  * with a cart, started, finished (consumes the kit from the cart in one transaction),
  * and inspected when the zone or room type requires it.
@@ -51,50 +122,7 @@ export class HotelHousekeepingService {
    * no lines). The kit is only required to consume products, not to clean the room.
    */
   async openForRoom(tx: Prisma.TransactionClient, room: { id: string; typeId: string; zoneId: string }, cleaningType: CleaningType) {
-    const open = await tx.hotelHousekeepingTask.findFirst({
-      where: { roomId: room.id, status: { in: [...OPEN_TASK] } },
-      select: { id: true },
-    });
-    if (open) throw new HttpError(409, "HOTEL_TASK_OPEN_EXISTS");
-
-    const type = await tx.hotelRoomType.findUnique({
-      where: { id: room.typeId },
-      select: { kitId: true, kit: { select: { id: true, active: true, lines: true } } },
-    });
-    const kitActive = !!type?.kit?.active;
-    const requiresInspection = await this.inspectionRequired({ typeId: room.typeId, zoneId: room.zoneId });
-
-    let lines: MovementLineInput[] = [];
-    const kitAlert = cleaningType !== "TURNDOWN" && !kitActive;
-    if (kitActive && type?.kit && cleaningType !== "TURNDOWN") {
-      const lastAt = await this.lastFinishedByProduct(tx, room.id);
-      const applicable = resolveKitLines(
-        type.kit.lines.map((l) => ({
-          productId: l.productId,
-          quantity: Number(l.quantity),
-          frequency: l.frequency as HotelKitFrequency,
-          everyNDays: l.everyNDays,
-        })),
-        KIT_CLEANING[cleaningType],
-        lastAt,
-        new Date()
-      );
-      lines = applicable.map((l) => ({ productId: l.productId, quantity: l.quantity }));
-    }
-
-    return tx.hotelHousekeepingTask.create({
-      data: {
-        roomId: room.id,
-        cleaningType,
-        requiresInspection,
-        kitId: kitActive ? type!.kit!.id : null,
-        kitAlert,
-        lines: {
-          create: lines.map((l) => ({ productId: l.productId, quantity: l.quantity!, source: "KIT" })),
-        },
-      },
-      include: { lines: true },
-    });
+    return openCleaningTask(tx, room, cleaningType, this.inspectionRequired);
   }
 
   /** Manual task from the housekeeping supervisor. A stay needs an active kit (409). */
@@ -361,21 +389,6 @@ export class HotelHousekeepingService {
       }
       return { inspection, rework };
     });
-  }
-
-  private async lastFinishedByProduct(tx: Prisma.TransactionClient, roomId: string): Promise<Map<string, Date>> {
-    const lines = await tx.hotelTaskLine.findMany({
-      where: { task: { roomId, status: "FINISHED" } },
-      select: { productId: true, task: { select: { finishedAt: true } } },
-    });
-    const last = new Map<string, Date>();
-    for (const line of lines) {
-      const at = line.task.finishedAt;
-      if (!at) continue;
-      const current = last.get(line.productId);
-      if (!current || at > current) last.set(line.productId, at);
-    }
-    return last;
   }
 
   private serializable<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {

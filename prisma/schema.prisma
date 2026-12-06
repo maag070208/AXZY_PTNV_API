@@ -321,7 +321,8 @@ model User {
   hotelInspections        HotelInspection[]
 
   // Recepción: reservas que capturó esta persona.
-  reservations Reservation[] @relation("ReservationCreatedBy")
+  reservations      Reservation[]      @relation("ReservationCreatedBy")
+  reservationEvents ReservationEvent[] @relation("ReservationEventActor")
 
   @@index([deactivatedAt])
   @@map("users")
@@ -3378,40 +3379,50 @@ enum ReservationChannel {
 /// Reserva de habitación. Reutiliza `HotelRoom`/`HotelRoomType` (no duplica
 /// habitaciones) y guarda la estancia como día de calendario (`@db.Date`).
 model Reservation {
-  id            String              @id @default(uuid())
-  folio         String              @unique
-  status        ReservationStatus   @default(CONFIRMED)
-  guestName     String
-  guestEmail    String?
-  guestPhone    String?
-  guestDocument String?
-  adults        Int                 @default(1)
-  children      Int                 @default(0)
+  id               String              @id @default(uuid())
+  folio            String              @unique
+  status           ReservationStatus   @default(CONFIRMED)
+  guestName        String
+  guestEmail       String?
+  guestPhone       String?
+  guestDocument    String?
+  adults           Int                 @default(1)
+  children         Int                 @default(0)
   /// Día de calendario de llegada (no instante).
-  arrivalDate   DateTime            @db.Date
+  arrivalDate      DateTime            @db.Date
   /// Día de calendario de salida (no instante).
-  departureDate DateTime            @db.Date
-  roomTypeId    String?
-  roomType      HotelRoomType?      @relation(fields: [roomTypeId], references: [id], onDelete: SetNull)
+  departureDate    DateTime            @db.Date
+  roomTypeId       String?
+  roomType         HotelRoomType?      @relation(fields: [roomTypeId], references: [id], onDelete: SetNull)
   /// Se asigna al hacer check-in.
-  roomId        String?
-  room          HotelRoom?          @relation(fields: [roomId], references: [id], onDelete: SetNull)
-  nightlyRate   Decimal             @db.Decimal(10, 2)
+  roomId           String?
+  room             HotelRoom?          @relation(fields: [roomId], references: [id], onDelete: SetNull)
+  nightlyRate      Decimal             @db.Decimal(10, 2)
   /// Noches × tarifa; lo calcula el API.
-  totalAmount   Decimal             @db.Decimal(10, 2)
-  channel       ReservationChannel?
-  notes         String?
-  createdById   String?
-  createdBy     User?               @relation("ReservationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  totalAmount      Decimal             @db.Decimal(10, 2)
+  channel          ReservationChannel?
+  notes            String?
+  createdById      String?
+  createdBy        User?               @relation("ReservationCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   /// Fecha en que expira el apartado (solo PENDING con habitación); al pasar,
   /// la reserva deja de bloquear la habitación y el barrido la marca EXPIRED.
-  holdExpiresAt DateTime?
-  checkedInAt   DateTime?
-  checkedOutAt  DateTime?
-  cancelledAt   DateTime?
-  cancelReason  String?
-  createdAt     DateTime            @default(now())
-  updatedAt     DateTime            @updatedAt
+  holdExpiresAt    DateTime?
+  checkedInAt      DateTime?
+  checkedOutAt     DateTime?
+  cancelledAt      DateTime?
+  cancelReason     String?
+  /// Código del pase exprés (6 dígitos); se genera al crear y se puede regenerar.
+  passCode         String?             @unique
+  /// Marca de early check-in (el cargo llega en la fase de pagos).
+  earlyCheckIn     Boolean             @default(false)
+  /// Hora de late check-out "HH:mm" (el cargo llega en la fase de pagos).
+  lateCheckOutTime String?
+  noShowAt         DateTime?
+  noShowReason     String?
+  guests           ReservationGuest[]
+  events           ReservationEvent[]
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
 
   @@index([status, arrivalDate])
   @@index([arrivalDate])
@@ -3420,4 +3431,51 @@ model Reservation {
   @@index([roomTypeId])
   @@index([status, holdExpiresAt])
   @@map("reservations")
+}
+
+enum ReservationEventType {
+  CREATED
+  UPDATED
+  HELD
+  CONFIRMED
+  CHECKED_IN
+  CHECKED_OUT
+  CANCELLED
+  EXPIRED
+  NO_SHOW
+  ROOM_MOVED
+  EARLY_CHECK_IN
+  LATE_CHECK_OUT
+  GUEST_ADDED
+  GUEST_REMOVED
+  PASS_ISSUED
+}
+
+/// Acompañantes de una reserva (el titular vive en `Reservation`).
+model ReservationGuest {
+  id            String      @id @default(uuid())
+  reservationId String
+  reservation   Reservation @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  fullName      String
+  document      String?
+  isMinor       Boolean     @default(false)
+  createdAt     DateTime    @default(now())
+
+  @@index([reservationId])
+  @@map("reservation_guests")
+}
+
+/// Historial de una reserva; se escribe en la misma transacción de cada transición.
+model ReservationEvent {
+  id            String               @id @default(uuid())
+  reservationId String
+  reservation   Reservation          @relation(fields: [reservationId], references: [id], onDelete: Cascade)
+  type          ReservationEventType
+  actorId       String?
+  actor         User?                @relation("ReservationEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  detail        Json?
+  createdAt     DateTime             @default(now())
+
+  @@index([reservationId, createdAt])
+  @@map("reservation_events")
 }

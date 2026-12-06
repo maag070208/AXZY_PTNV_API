@@ -73,7 +73,58 @@ export interface ReservationDetail extends ReservationRow {
   checkedOutAt: string | null;
   cancelledAt: string | null;
   cancelReason: string | null;
+  passCode: string | null;
+  earlyCheckIn: boolean;
+  lateCheckOutTime: string | null;
+  noShowAt: string | null;
+  noShowReason: string | null;
+  guests: ReservationGuestRow[];
   updatedAt: string;
+}
+
+/** Acompañante de la reserva (el titular vive en la propia reserva). */
+export interface ReservationGuestRow {
+  id: string;
+  reservationId: string;
+  fullName: string;
+  document: string | null;
+  isMinor: boolean;
+  createdAt: string;
+}
+
+export const RESERVATION_EVENT_TYPES = [
+  "CREATED",
+  "UPDATED",
+  "HELD",
+  "CONFIRMED",
+  "CHECKED_IN",
+  "CHECKED_OUT",
+  "CANCELLED",
+  "EXPIRED",
+  "NO_SHOW",
+  "ROOM_MOVED",
+  "EARLY_CHECK_IN",
+  "LATE_CHECK_OUT",
+  "GUEST_ADDED",
+  "GUEST_REMOVED",
+  "PASS_ISSUED",
+] as const;
+
+export type ReservationEventTypeValue = (typeof RESERVATION_EVENT_TYPES)[number];
+
+export interface ReservationEventRow {
+  id: string;
+  type: ReservationEventTypeValue;
+  detail: unknown;
+  actor: { id: string; name: string } | null;
+  createdAt: string;
+}
+
+export interface ReservationPass {
+  code: string;
+  folio: string;
+  validFrom: string;
+  validTo: string;
 }
 
 export interface AvailableRoomRow {
@@ -100,10 +151,33 @@ export interface ReceptionDashboard {
     availableRooms: number;
     occupiedRooms: number;
     totalRooms: number;
+    /** Habitaciones en limpieza. */
+    cleaningRooms: number;
+    /** `AVAILABLE` y sin ocupación hoy: listas para vender. */
+    readyRooms: number;
   };
   arrivals: ReservationRow[];
   departures: ReservationRow[];
   inHouse: ReservationRow[];
+  rooms: DashboardRoom[];
+  housekeeping: DashboardHousekeepingTask[];
+}
+
+export interface DashboardRoom {
+  id: string;
+  number: string;
+  type: string;
+  zone: string;
+  status: string;
+  reservation: { id: string; folio: string; guestName: string; departureDate: string } | null;
+}
+
+export interface DashboardHousekeepingTask {
+  id: string;
+  roomNumber: string;
+  status: string;
+  cleaningType: string;
+  assignedTo: { id: string; name: string } | null;
 }
 
 /** Alta de reserva (el folio, el total y el estado inicial los pone el API). */
@@ -145,3 +219,41 @@ export interface ReservationCancelInput {
   reason?: string | null;
 }
 
+
+export interface CompanionInput {
+  fullName: string;
+  document?: string | null;
+  isMinor?: boolean;
+}
+
+export interface WalkInInput {
+  guestName: string;
+  guestPhone?: string | null;
+  guestEmail?: string | null;
+  guestDocument?: string | null;
+  adults: number;
+  children: number;
+  departureDate: string;
+  roomId: string;
+  nightlyRate: number;
+  notes?: string | null;
+  companions?: CompanionInput[];
+}
+
+export interface NoShowInput {
+  reason?: string | null;
+}
+
+export interface MoveRoomInput {
+  roomId: string;
+  reason?: string | null;
+}
+
+export interface EarlyCheckInInput {
+  enabled: boolean;
+}
+
+export interface LateCheckoutInput {
+  /** "HH:mm" o `null` para quitar la marca. */
+  time: string | null;
+}

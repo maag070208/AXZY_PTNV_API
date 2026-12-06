@@ -19,6 +19,25 @@ export interface Caller {
   exceptions?: Array<{ permission: string; scope: PermissionScope; expiresAt: Date | null }>;
 }
 
+/** Effective inspection (type or any ancestor zone); accepts a client or a transaction. */
+export const inspectionRequiredIn = async (
+  db: Prisma.TransactionClient | PrismaClient,
+  room: { typeId: string; zoneId: string }
+): Promise<boolean> => {
+  const [type, zones] = await Promise.all([
+    db.hotelRoomType.findUnique({ where: { id: room.typeId }, select: { requiresInspection: true } }),
+    db.hotelZone.findMany({ select: { id: true, parentId: true, requiresInspection: true } }),
+  ]);
+  if (type?.requiresInspection) return true;
+  const byId = new Map(zones.map((z) => [z.id, z]));
+  let current = byId.get(room.zoneId);
+  while (current) {
+    if (current.requiresInspection) return true;
+    current = current.parentId ? byId.get(current.parentId) : undefined;
+  }
+  return false;
+};
+
 export class HotelRoomsService {
   constructor(
     private readonly db: PrismaClient = prismaClient,
@@ -94,18 +113,7 @@ export class HotelRoomsService {
 
   /** Effective inspection: the room type or any ancestor zone of the room. */
   async inspectionRequired(room: { typeId: string; zoneId: string }): Promise<boolean> {
-    const [type, zones] = await Promise.all([
-      this.db.hotelRoomType.findUnique({ where: { id: room.typeId }, select: { requiresInspection: true } }),
-      this.db.hotelZone.findMany({ select: { id: true, parentId: true, requiresInspection: true } }),
-    ]);
-    if (type?.requiresInspection) return true;
-    const byId = new Map(zones.map((z) => [z.id, z]));
-    let current = byId.get(room.zoneId);
-    while (current) {
-      if (current.requiresInspection) return true;
-      current = current.parentId ? byId.get(current.parentId) : undefined;
-    }
-    return false;
+    return inspectionRequiredIn(this.db, room);
   }
 
   // ── Zonas ──────────────────────────────────────────────────────────────────
