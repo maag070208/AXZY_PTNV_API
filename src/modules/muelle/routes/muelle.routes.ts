@@ -24,6 +24,10 @@ export const createMuelleRouter = (
     next();
   });
 
+  // Portal público: avisos y manuales para todo el hotel, sin iniciar sesión.
+  router.get("/public/portal", asyncHandler(controller.publicPortal));
+  router.get("/public/manuals/:id/file", asyncHandler(controller.publicDownloadManual));
+
   router.use(authenticate);
   router.use(loadActor);
 

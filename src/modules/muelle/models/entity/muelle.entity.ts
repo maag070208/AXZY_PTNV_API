@@ -15,6 +15,24 @@ export interface MuelleActor {
   isAdmin: boolean;
 }
 
+/**
+ * Visitante sin sesión del portal: sin área ni roles, así que las reglas de
+ * visibilidad de siempre le dejan ver solo avisos y manuales para todo el hotel.
+ */
+export const MUELLE_GUEST: MuelleActor = {
+  id: "",
+  username: "",
+  name: "",
+  departmentId: null,
+  departmentName: null,
+  active: false,
+  isHead: false,
+  isManager: false,
+  isPurchasing: false,
+  isDirection: false,
+  isAdmin: false,
+};
+
 /** Permisos ya resueltos para el front (el servidor valida igual). */
 export interface MuellePermissions {
   canRequest: boolean;

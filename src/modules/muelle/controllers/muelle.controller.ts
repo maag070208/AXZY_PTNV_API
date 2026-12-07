@@ -14,7 +14,7 @@ import {
   MuelleQuotationCreateDto,
   MuelleQuotationOptionDto,
 } from "../models/dto/muelle.dto";
-import type { MuelleActor } from "../models/entity/muelle.entity";
+import { MUELLE_GUEST, type MuelleActor } from "../models/entity/muelle.entity";
 import { MuelleAdminService } from "../services/muelle-admin.service";
 import { MuelleAnnouncementsService } from "../services/muelle-announcements.service";
 import { MuelleCatalogService } from "../services/muelle-catalog.service";
@@ -105,6 +105,21 @@ export class MuelleController {
       myQuotations: quotations.mine,
       permissions: this.roles.permissionsOf(actor),
     });
+  };
+
+  // --- Portal público (sin sesión) --------------------------------------------
+
+  /** Lo que ve un visitante: avisos del hotel y manuales para todos. */
+  publicPortal = async (_req: Request, res: Response) => {
+    const [announcements, manuals] = await Promise.all([
+      this.announcements.recent(MUELLE_GUEST, 6),
+      this.manuals.portal(MUELLE_GUEST),
+    ]);
+    res.json({ announcements, manuals: manuals.public });
+  };
+
+  publicDownloadManual = async (req: Request, res: Response) => {
+    sendFile(res, await this.manuals.download(MUELLE_GUEST, req.params.id));
   };
 
   // --- Avisos -----------------------------------------------------------------
