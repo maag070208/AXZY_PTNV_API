@@ -1,6 +1,8 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
+import { localDateKey, resolveTimezone } from "@core/utils/timezone";
+import { toUtcDate } from "@modules/schedules/services/workday-rules";
 import { staffRoleKeys } from "@core/permissions";
 import { paginatedQuery } from "@core/db/table";
 import {
@@ -175,7 +177,43 @@ export class EmployeeProfileService {
       include: personalProfileInclude,
     });
     if (!profile) throw new HttpError(404, "EMPLOYEE_PROFILE_NOT_FOUND");
-    return profile;
+    return { ...profile, currentSchedule: await this.currentScheduleOf(id) };
+  }
+
+  /**
+   * Horario base vigente hoy (día local), con la misma regla que `scheduleOn`:
+   * con vigencias encimadas gana la más antigua. El rol semanal de hoy no entra aquí.
+   */
+  private async currentScheduleOf(userId: string) {
+    const today = toUtcDate(localDateKey(new Date(), resolveTimezone()));
+    const assignment = await this.db.scheduleAssignment.findFirst({
+      where: {
+        userId,
+        validFrom: { lte: today },
+        OR: [{ validTo: null }, { validTo: { gte: today } }],
+      },
+      orderBy: { validFrom: "asc" },
+      select: {
+        validFrom: true,
+        schedule: {
+          select: {
+            id: true,
+            name: true,
+            days: {
+              orderBy: { weekday: "asc" },
+              select: { weekday: true, restDay: true, startTime: true, endTime: true, splitStartTime: true, splitEndTime: true },
+            },
+          },
+        },
+      },
+    });
+    if (!assignment) return null;
+    return {
+      id: assignment.schedule.id,
+      name: assignment.schedule.name,
+      validFrom: assignment.validFrom.toISOString().slice(0, 10),
+      days: assignment.schedule.days,
+    };
   }
 
   /** Departamento activo (o nulo) y, si viene, subárea activa que pertenezca a ese departamento. */

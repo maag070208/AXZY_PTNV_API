@@ -15,7 +15,9 @@ const safeUrl = (key: string | null): string | null => {
   }
 };
 
-export const personalProfileToDto = (entity: PersonalProfileEntity): PersonalProfile => ({
+export const personalProfileToDto = (
+  entity: PersonalProfileEntity & { currentSchedule?: PersonalProfile["currentSchedule"] }
+): PersonalProfile => ({
   id: entity.id,
   username: entity.username,
   name: entity.name,
@@ -61,6 +63,7 @@ export const personalProfileToDto = (entity: PersonalProfileEntity): PersonalPro
   emergencyContactRelationship: entity.emergencyContactRelationship,
 
   discounts: entity.discounts,
+  currentSchedule: entity.currentSchedule,
 
   createdAt: entity.createdAt.toISOString(),
 });

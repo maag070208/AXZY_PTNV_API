@@ -166,6 +166,26 @@ export const PersonalProfileSchema = z
 
     discounts: z.array(EmployeeDiscountSchema),
 
+    // Horario base vigente hoy (no incluye el rol semanal). Solo viene en el detalle, no en el listado.
+    currentSchedule: z
+      .object({
+        id: z.string(),
+        name: z.string(),
+        validFrom: z.string(),
+        // Rejilla por día (1=Lunes … 7=Domingo), con horas "HH:mm" o null.
+        days: z.array(
+          z.object({
+            weekday: z.number(),
+            restDay: z.boolean(),
+            startTime: z.string().nullable(),
+            endTime: z.string().nullable(),
+            splitStartTime: z.string().nullable(),
+            splitEndTime: z.string().nullable(),
+          })
+        ),
+      })
+      .nullish(),
+
     createdAt: z.string(),
   })
   .openapi("PersonalProfile");
