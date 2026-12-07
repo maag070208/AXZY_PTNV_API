@@ -14,6 +14,13 @@ type OrderForRules = {
   status: string;
 };
 
+/**
+ * El administrador del sistema siempre administra Muelle: así, recién
+ * instalado (sin banderas de Muelle en la base), alguien puede asignar roles.
+ */
+export const isMuelleAdmin = (systemRole: string, flag: boolean | undefined): boolean =>
+  systemRole === "ADMIN" || Boolean(flag);
+
 /** Banderas de Muelle de una persona y las reglas que se derivan de ellas. */
 export class MuelleRolesService {
   constructor(private readonly db: PrismaClient) {}
@@ -26,6 +33,7 @@ export class MuelleRolesService {
         username: true,
         name: true,
         active: true,
+        role: true,
         departmentId: true,
         department: { select: { name: true } },
         muelleRoles: {
@@ -48,7 +56,7 @@ export class MuelleRolesService {
       isManager: flags?.isManager ?? false,
       isPurchasing: flags?.isPurchasing ?? false,
       isDirection: flags?.isDirection ?? false,
-      isAdmin: flags?.isAdmin ?? false,
+      isAdmin: isMuelleAdmin(user.role, flags?.isAdmin),
     };
   }
 

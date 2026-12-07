@@ -6,6 +6,7 @@ import type {
 } from "../models/dto/muelle.dto";
 import type { MuelleDepartmentRow, MuellePersonRow } from "../models/entity/muelle.entity";
 import { decimalToNumber } from "./muelle.utils";
+import { isMuelleAdmin } from "./muelle-roles.service";
 
 export class MuelleAdminService {
   constructor(private readonly db: PrismaClient) {}
@@ -17,6 +18,7 @@ export class MuelleAdminService {
         username: true,
         name: true,
         active: true,
+        role: true,
         departmentId: true,
         department: { select: { name: true } },
         muelleRoles: {
@@ -41,7 +43,7 @@ export class MuelleAdminService {
         isManager: flags?.isManager ?? false,
         isPurchasing: flags?.isPurchasing ?? false,
         isDirection: flags?.isDirection ?? false,
-        isAdmin: flags?.isAdmin ?? false,
+        isAdmin: isMuelleAdmin(user.role, flags?.isAdmin),
       };
     });
   }
@@ -49,7 +51,7 @@ export class MuelleAdminService {
   async setRoles(userId: string, input: MuellePersonRolesInput): Promise<MuellePersonRow> {
     const user = await this.db.user.findUnique({
       where: { id: userId },
-      select: { id: true, username: true, name: true, active: true },
+      select: { id: true, username: true, name: true, active: true, role: true },
     });
     if (!user) throw new HttpError(404, "MUELLE_PERSON_NOT_FOUND");
 
@@ -90,7 +92,7 @@ export class MuelleAdminService {
       isManager: roles.isManager,
       isPurchasing: roles.isPurchasing,
       isDirection: roles.isDirection,
-      isAdmin: roles.isAdmin,
+      isAdmin: isMuelleAdmin(user.role, roles.isAdmin),
     };
   }
 
