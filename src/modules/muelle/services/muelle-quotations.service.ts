@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { downloadObject, uploadObject } from "@core/services/storage";
 import type {
+  MuelleOrderCreateInput,
   MuelleQuotationCreateInput,
   MuelleQuotationOptionInput,
   MuelleQuotationStatus,
@@ -186,7 +187,10 @@ export class MuelleQuotationsService {
     return this.get(actor, id);
   }
 
-  /** El solicitante elige una opción: nace la orden de compra ya ligada a la cotización. */
+  /**
+   * El solicitante elige una opción: la orden y el enlace de la cotización se
+   * escriben en una sola transacción; si algo falla, no queda nada a medias.
+   */
   async choose(actor: MuelleActor, id: string, optionId: string) {
     const row = await this.load(id);
     if (row.requesterId !== actor.id) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
@@ -194,9 +198,10 @@ export class MuelleQuotationsService {
     const option = row.options.find((o) => o.id === optionId);
     if (!option) throw new HttpError(404, "MUELLE_QUOTATION_OPTION_NOT_FOUND");
 
+    const departmentName = await this.orders.assertCanCreate(actor);
     const quantity = decimalToNumber(row.quantity) ?? 1;
     const unitPrice = round2(decimalToNumber(option.totalPrice)! / quantity);
-    const order = await this.orders.create(actor, {
+    const input: MuelleOrderCreateInput = {
       priority: "Media",
       expenseType: "Operativo",
       requiredDate: row.neededBy ? row.neededBy.toISOString().slice(0, 10) : null,
@@ -206,13 +211,21 @@ export class MuelleQuotationsService {
       ticketRef: row.folio,
       items: [{ product: row.product, sku: null, quantity, unit: row.unit, unitPrice }],
       attachments: [],
+    };
+
+    const order = await withSerializable(this.db, async (tx) => {
+      const created = await this.orders.insertOrder(tx, actor, input, []);
+      // Condición de estado dentro del UPDATE: dos elecciones simultáneas no crean dos órdenes.
+      const linked = await tx.muelleQuotation.updateMany({
+        where: { id, status: "ready" },
+        data: { status: "ordered", purchaseOrderId: created.id },
+      });
+      if (linked.count !== 1) throw new HttpError(409, "MUELLE_QUOTATION_INVALID_STATUS");
+      return created;
     });
 
-    await this.db.muelleQuotation.update({
-      where: { id },
-      data: { status: "ordered", purchaseOrderId: order.id },
-    });
-    return this.get(actor, id);
+    await this.orders.announceCreated(actor, order, departmentName);
+    return this.orders.get(actor, order.id);
   }
 
   async cancel(actor: MuelleActor, id: string) {

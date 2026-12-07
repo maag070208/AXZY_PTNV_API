@@ -35,6 +35,13 @@ import {
   withSerializable,
 } from "./muelle.utils";
 
+type UploadedAttachment = {
+  key: string;
+  fileName: string;
+  mimeType: string | null;
+  sizeBytes: number;
+};
+
 const rowSelect = {
   id: true,
   folio: true,
@@ -153,7 +160,8 @@ export class MuelleOrdersService {
     return this.toDetail(actor, order);
   }
 
-  async create(actor: MuelleActor, input: MuelleOrderCreateInput): Promise<MuelleOrderDetail> {
+  /** Valida que el actor puede crear órdenes y devuelve el nombre de su área. */
+  async assertCanCreate(actor: MuelleActor): Promise<string> {
     if (!actor.departmentId) throw new HttpError(400, "MUELLE_DEPARTMENT_REQUIRED");
     if (!canCreateOrder(actor)) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
 
@@ -162,14 +170,17 @@ export class MuelleOrdersService {
       select: { name: true },
     });
     if (!department) throw new HttpError(400, "MUELLE_DEPARTMENT_REQUIRED");
+    return department.name;
+  }
 
-    const total = totalOf(input.items);
+  async create(actor: MuelleActor, input: MuelleOrderCreateInput): Promise<MuelleOrderDetail> {
+    const departmentName = await this.assertCanCreate(actor);
 
     // Los adjuntos viajan en base64: se suben antes de la transacción. Si algo
     // falla, se borran los objetos ya subidos para no dejar huérfanos.
     let committed = false;
     const files = (input.attachments ?? []).map((file) => decodeFile(file));
-    const uploaded: { key: string; fileName: string; mimeType: string | null; sizeBytes: number }[] = [];
+    const uploaded: UploadedAttachment[] = [];
     try {
       for (const file of files) {
         const key = storageKey("purchase-orders", file.fileName);
@@ -182,72 +193,12 @@ export class MuelleOrdersService {
         });
       }
 
-      const autoHead = isAreaApprover(actor);
-      const status = initialStatusFor(actor);
-
-      const order = await withSerializable(this.db, async (tx) => {
-        const folio = await this.nextFolio(tx);
-        const created = await tx.muellePurchaseOrder.create({
-          data: {
-            folio,
-            requesterId: actor.id,
-            departmentId: actor.departmentId!,
-            priority: input.priority,
-            expenseType: input.expenseType,
-            requiredDate: input.requiredDate ? new Date(`${input.requiredDate}T12:00:00`) : null,
-            supplier: input.supplier?.trim() || null,
-            justification: input.justification,
-            urgencyReason: input.urgencyReason?.trim() || null,
-            ticketRef: input.ticketRef?.trim() || null,
-            total,
-            status,
-            items: {
-              create: input.items.map((item) => ({
-                product: item.product,
-                sku: item.sku?.trim() || null,
-                quantity: item.quantity,
-                unit: item.unit,
-                unitPrice: item.unitPrice ?? null,
-              })),
-            },
-            attachments: {
-              create: uploaded.map((file) => ({
-                fileName: file.fileName,
-                storageKey: file.key,
-                mimeType: file.mimeType,
-                sizeBytes: file.sizeBytes,
-              })),
-            },
-            signatures: {
-              create: creationSignatures(actor).map((signature) => ({
-                ...signature,
-                personId: actor.id,
-              })),
-            },
-          },
-          select: { id: true, folio: true, status: true },
-        });
-
-        await this.catalog.upsertMany(tx, input.items);
-        return created;
-      });
+      const order = await withSerializable(this.db, (tx) =>
+        this.insertOrder(tx, actor, input, uploaded)
+      );
       committed = true;
 
-      const base = {
-        id: order.id,
-        folio: order.folio,
-        requesterId: actor.id,
-        requesterName: actor.name,
-        departmentId: actor.departmentId,
-        departmentName: department.name,
-        status: order.status,
-      };
-
-      await this.notifier.notify("created", base);
-      if (autoHead) {
-        await this.notifier.notify("approved", base);
-      }
-
+      await this.announceCreated(actor, order, departmentName);
       return this.get(actor, order.id);
     } catch (err) {
       // Solo se limpian los objetos si la orden NO llegó a la base; después del
@@ -256,6 +207,84 @@ export class MuelleOrdersService {
         await Promise.all(uploaded.map((file) => deleteObject(file.key).catch(() => undefined)));
       }
       throw err;
+    }
+  }
+
+  /**
+   * Inserta la orden dentro de una transacción ya abierta. La usa también la
+   * elección de cotización, que debe crear la orden y ligarla en un solo commit.
+   */
+  async insertOrder(
+    tx: Prisma.TransactionClient,
+    actor: MuelleActor,
+    input: MuelleOrderCreateInput,
+    uploaded: UploadedAttachment[]
+  ): Promise<{ id: string; folio: string; status: string }> {
+    const folio = await this.nextFolio(tx);
+    const created = await tx.muellePurchaseOrder.create({
+      data: {
+        folio,
+        requesterId: actor.id,
+        departmentId: actor.departmentId!,
+        priority: input.priority,
+        expenseType: input.expenseType,
+        requiredDate: input.requiredDate ? new Date(`${input.requiredDate}T12:00:00`) : null,
+        supplier: input.supplier?.trim() || null,
+        justification: input.justification,
+        urgencyReason: input.urgencyReason?.trim() || null,
+        ticketRef: input.ticketRef?.trim() || null,
+        total: totalOf(input.items),
+        status: initialStatusFor(actor),
+        items: {
+          create: input.items.map((item) => ({
+            product: item.product,
+            sku: item.sku?.trim() || null,
+            quantity: item.quantity,
+            unit: item.unit,
+            unitPrice: item.unitPrice ?? null,
+          })),
+        },
+        attachments: {
+          create: uploaded.map((file) => ({
+            fileName: file.fileName,
+            storageKey: file.key,
+            mimeType: file.mimeType,
+            sizeBytes: file.sizeBytes,
+          })),
+        },
+        signatures: {
+          create: creationSignatures(actor).map((signature) => ({
+            ...signature,
+            personId: actor.id,
+          })),
+        },
+      },
+      select: { id: true, folio: true, status: true },
+    });
+
+    await this.catalog.upsertMany(tx, input.items);
+    return created;
+  }
+
+  /** Notificaciones de una orden recién creada (después del commit). */
+  async announceCreated(
+    actor: MuelleActor,
+    order: { id: string; folio: string; status: string },
+    departmentName: string
+  ): Promise<void> {
+    const base = {
+      id: order.id,
+      folio: order.folio,
+      requesterId: actor.id,
+      requesterName: actor.name,
+      departmentId: actor.departmentId!,
+      departmentName,
+      status: order.status,
+    };
+
+    await this.notifier.notify("created", base);
+    if (isAreaApprover(actor)) {
+      await this.notifier.notify("approved", base);
     }
   }
 
