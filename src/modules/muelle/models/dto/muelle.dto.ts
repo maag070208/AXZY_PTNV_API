@@ -131,6 +131,8 @@ export const MuelleOrderCreateDto = z
     justification: z.string().trim().min(1).max(2000),
     urgencyReason: z.string().trim().max(1000).nullish(),
     ticketRef: z.string().trim().max(80).nullish(),
+    /** Cotización de origen: la orden la liga y la marca como convertida. */
+    quotationId: z.string().min(1).nullish(),
     items: z.array(MuelleOrderItemDto).min(1).max(100),
     attachments: z.array(Base64FileSchema).max(5).optional(),
   })

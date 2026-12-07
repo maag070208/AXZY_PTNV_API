@@ -63,6 +63,7 @@ const rowSelect = {
 
 const detailSelect = {
   ...rowSelect,
+  quotation: { select: { id: true, folio: true } },
   justification: true,
   urgencyReason: true,
   items: {
@@ -150,6 +151,34 @@ export class MuelleOrdersService {
     };
   }
 
+  /** Panel "Compras de tu área" del portal: solo para quien puede hacer órdenes. */
+  async areaPanel(actor: MuelleActor) {
+    if (!canCreateOrder(actor) || !actor.departmentId) return null;
+    const areaOpen: Prisma.MuellePurchaseOrderWhereInput = {
+      departmentId: actor.departmentId,
+      status: { in: MUELLE_OPEN_STATUSES },
+    };
+    const toSignWhere = this.whereFor(actor, "to_sign");
+    const [inProcess, rows, toSign] = await Promise.all([
+      this.db.muellePurchaseOrder.count({ where: areaOpen }),
+      this.db.muellePurchaseOrder.findMany({
+        where: areaOpen,
+        select: rowSelect,
+        orderBy: { createdAt: "desc" },
+        take: 5,
+      }),
+      toSignWhere ? this.db.muellePurchaseOrder.count({ where: toSignWhere }) : Promise.resolve(0),
+    ]);
+    return {
+      toSign,
+      inProcess,
+      items: rows.map((row) => ({
+        ...this.toRow(row),
+        myTurn: signStepFor(actor, row) !== null,
+      })),
+    };
+  }
+
   async get(actor: MuelleActor, id: string): Promise<MuelleOrderDetail> {
     const order = await this.db.muellePurchaseOrder.findUnique({
       where: { id },
@@ -160,8 +189,21 @@ export class MuelleOrdersService {
     return this.toDetail(actor, order);
   }
 
+  /** La cotización de origen debe ser del actor, estar lista y tener opción elegida. */
+  private async assertQuotationReady(actor: MuelleActor, quotationId: string): Promise<void> {
+    const quotation = await this.db.muelleQuotation.findUnique({
+      where: { id: quotationId },
+      select: { requesterId: true, status: true, chosenOptionId: true },
+    });
+    if (!quotation) throw new HttpError(404, "MUELLE_QUOTATION_NOT_FOUND");
+    if (quotation.requesterId !== actor.id) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
+    if (quotation.status !== "ready" || !quotation.chosenOptionId) {
+      throw new HttpError(409, "MUELLE_QUOTATION_INVALID_STATUS");
+    }
+  }
+
   /** Valida que el actor puede crear órdenes y devuelve el nombre de su área. */
-  async assertCanCreate(actor: MuelleActor): Promise<string> {
+  private async assertCanCreate(actor: MuelleActor): Promise<string> {
     if (!actor.departmentId) throw new HttpError(400, "MUELLE_DEPARTMENT_REQUIRED");
     if (!canCreateOrder(actor)) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
 
@@ -175,6 +217,7 @@ export class MuelleOrdersService {
 
   async create(actor: MuelleActor, input: MuelleOrderCreateInput): Promise<MuelleOrderDetail> {
     const departmentName = await this.assertCanCreate(actor);
+    if (input.quotationId) await this.assertQuotationReady(actor, input.quotationId);
 
     // Los adjuntos viajan en base64: se suben antes de la transacción. Si algo
     // falla, se borran los objetos ya subidos para no dejar huérfanos.
@@ -211,10 +254,11 @@ export class MuelleOrdersService {
   }
 
   /**
-   * Inserta la orden dentro de una transacción ya abierta. La usa también la
-   * elección de cotización, que debe crear la orden y ligarla en un solo commit.
+   * Inserta la orden dentro de la transacción. Si viene de una cotización, la
+   * liga en el mismo commit; el UPDATE exige `ready`, así dos envíos simultáneos
+   * no crean dos órdenes para la misma cotización.
    */
-  async insertOrder(
+  private async insertOrder(
     tx: Prisma.TransactionClient,
     actor: MuelleActor,
     input: MuelleOrderCreateInput,
@@ -263,11 +307,19 @@ export class MuelleOrdersService {
     });
 
     await this.catalog.upsertMany(tx, input.items);
+
+    if (input.quotationId) {
+      const linked = await tx.muelleQuotation.updateMany({
+        where: { id: input.quotationId, requesterId: actor.id, status: "ready" },
+        data: { status: "ordered", purchaseOrderId: created.id },
+      });
+      if (linked.count !== 1) throw new HttpError(409, "MUELLE_QUOTATION_INVALID_STATUS");
+    }
     return created;
   }
 
   /** Notificaciones de una orden recién creada (después del commit). */
-  async announceCreated(
+  private async announceCreated(
     actor: MuelleActor,
     order: { id: string; folio: string; status: string },
     departmentName: string
@@ -576,6 +628,7 @@ export class MuelleOrdersService {
       canFulfill: this.roles.canFulfill(actor, row),
       canCancel: this.roles.canCancel(actor, row),
       myStep,
+      quotation: row.quotation,
     };
   }
 

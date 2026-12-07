@@ -2,14 +2,12 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { downloadObject, uploadObject } from "@core/services/storage";
 import type {
-  MuelleOrderCreateInput,
   MuelleQuotationCreateInput,
   MuelleQuotationOptionInput,
   MuelleQuotationStatus,
 } from "../models/dto/muelle.dto";
 import type { MuelleActor } from "../models/entity/muelle.entity";
 import { MuelleNotifier } from "./muelle-notifier.service";
-import { MuelleOrdersService } from "./muelle-orders.service";
 import { MuelleRolesService } from "./muelle-roles.service";
 import { quotationFolioOf } from "./muelle-flow";
 import {
@@ -33,6 +31,7 @@ const quotationSelect = {
   suggestedSupplier: true,
   status: true,
   purchaseOrderId: true,
+  chosenOptionId: true,
   createdAt: true,
   updatedAt: true,
   requester: { select: { name: true } },
@@ -55,12 +54,11 @@ const quotationSelect = {
 
 type QuotationRecord = Prisma.MuelleQuotationGetPayload<{ select: typeof quotationSelect }>;
 
-/** Cotizaciones: jefe o gerente pide, Compras cotiza, el solicitante elige y nace la orden. */
+/** Cotizaciones: el mando pide, Compras cotiza, el solicitante elige y luego hace la orden. */
 export class MuelleQuotationsService {
   constructor(
     private readonly db: PrismaClient,
     private readonly roles: MuelleRolesService,
-    private readonly orders: MuelleOrdersService,
     private readonly notifier: MuelleNotifier
   ) {}
 
@@ -88,16 +86,25 @@ export class MuelleQuotationsService {
   }
 
   /** Conteos para el inicio: mis cotizaciones abiertas y las que me toca atender. */
+  /** Datos del portal: mis cotizaciones, las abiertas del área y las que Compras debe atender. */
   async summary(actor: MuelleActor) {
-    const [myOpen, toAttend] = await Promise.all([
-      this.db.muelleQuotation.count({
-        where: { requesterId: actor.id, status: { in: ["requested", "in_review", "ready"] } },
-      }),
+    const open = { in: ["requested", "in_review", "ready"] };
+    const [myOpen, toAttend, areaOpen, mine] = await Promise.all([
+      this.db.muelleQuotation.count({ where: { requesterId: actor.id, status: open } }),
       actor.isPurchasing
         ? this.db.muelleQuotation.count({ where: { status: { in: ["requested", "in_review"] } } })
         : Promise.resolve(0),
+      actor.departmentId
+        ? this.db.muelleQuotation.count({ where: { departmentId: actor.departmentId, status: open } })
+        : Promise.resolve(0),
+      this.db.muelleQuotation.findMany({
+        where: { requesterId: actor.id },
+        select: quotationSelect,
+        orderBy: { createdAt: "desc" },
+        take: 4,
+      }),
     ]);
-    return { myOpen, toAttend };
+    return { myOpen, toAttend, areaOpen, mine: mine.map((row) => this.toRow(row)) };
   }
 
   async create(actor: MuelleActor, input: MuelleQuotationCreateInput) {
@@ -142,7 +149,7 @@ export class MuelleQuotationsService {
   async addOption(actor: MuelleActor, id: string, input: MuelleQuotationOptionInput) {
     this.assertPurchasing(actor);
     const row = await this.load(id);
-    this.assertStatus(row, ["requested", "in_review"]);
+    this.assertStatus(row, ["requested", "in_review", "ready"]);
 
     const file = input.file ? decodeFile(input.file) : null;
     const key = file ? storageKey("quotations", file.fileName) : null;
@@ -188,44 +195,18 @@ export class MuelleQuotationsService {
   }
 
   /**
-   * El solicitante elige una opción: la orden y el enlace de la cotización se
-   * escriben en una sola transacción; si algo falla, no queda nada a medias.
+   * El solicitante elige una opción (puede cambiarla mientras esté lista). La
+   * orden se hace después desde "Nueva solicitud" con la cotización precargada.
    */
   async choose(actor: MuelleActor, id: string, optionId: string) {
     const row = await this.load(id);
     if (row.requesterId !== actor.id) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
     this.assertStatus(row, ["ready"]);
-    const option = row.options.find((o) => o.id === optionId);
-    if (!option) throw new HttpError(404, "MUELLE_QUOTATION_OPTION_NOT_FOUND");
-
-    const departmentName = await this.orders.assertCanCreate(actor);
-    const quantity = decimalToNumber(row.quantity) ?? 1;
-    const unitPrice = round2(decimalToNumber(option.totalPrice)! / quantity);
-    const input: MuelleOrderCreateInput = {
-      priority: "Media",
-      expenseType: "Operativo",
-      requiredDate: row.neededBy ? row.neededBy.toISOString().slice(0, 10) : null,
-      supplier: option.supplier,
-      justification: `Cotización ${row.folio}: ${row.product}`,
-      urgencyReason: null,
-      ticketRef: row.folio,
-      items: [{ product: row.product, sku: null, quantity, unit: row.unit, unitPrice }],
-      attachments: [],
-    };
-
-    const order = await withSerializable(this.db, async (tx) => {
-      const created = await this.orders.insertOrder(tx, actor, input, []);
-      // Condición de estado dentro del UPDATE: dos elecciones simultáneas no crean dos órdenes.
-      const linked = await tx.muelleQuotation.updateMany({
-        where: { id, status: "ready" },
-        data: { status: "ordered", purchaseOrderId: created.id },
-      });
-      if (linked.count !== 1) throw new HttpError(409, "MUELLE_QUOTATION_INVALID_STATUS");
-      return created;
-    });
-
-    await this.orders.announceCreated(actor, order, departmentName);
-    return this.orders.get(actor, order.id);
+    if (!row.options.some((o) => o.id === optionId)) {
+      throw new HttpError(404, "MUELLE_QUOTATION_OPTION_NOT_FOUND");
+    }
+    await this.db.muelleQuotation.update({ where: { id }, data: { chosenOptionId: optionId } });
+    return this.get(actor, id);
   }
 
   async cancel(actor: MuelleActor, id: string) {
@@ -287,6 +268,7 @@ export class MuelleQuotationsService {
       suggestedSupplier: row.suggestedSupplier,
       status: row.status as MuelleQuotationStatus,
       purchaseOrderId: row.purchaseOrderId,
+      chosenOptionId: row.chosenOptionId,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
       options: row.options.map((option) => ({

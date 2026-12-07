@@ -66,6 +66,30 @@ export class MuelleManualsService {
     return rows.map((row) => this.toRow(actor, row));
   }
 
+  /** "Manuales para ti" del portal: públicos (o de todo el hotel) y los de mi área. */
+  async portal(actor: MuelleActor): Promise<{ public: MuelleManualRow[]; area: MuelleManualRow[] }> {
+    const [shared, area] = await Promise.all([
+      this.db.muelleManual.findMany({
+        where: { OR: [{ isPublic: true }, { departmentId: null }] },
+        select,
+        orderBy: { createdAt: "desc" },
+        take: 3,
+      }),
+      actor.departmentId
+        ? this.db.muelleManual.findMany({
+            where: { departmentId: actor.departmentId, isPublic: false },
+            select,
+            orderBy: { createdAt: "desc" },
+            take: 3,
+          })
+        : Promise.resolve([]),
+    ]);
+    return {
+      public: shared.map((row) => this.toRow(actor, row)),
+      area: area.map((row) => this.toRow(actor, row)),
+    };
+  }
+
   async upload(actor: MuelleActor, input: MuelleManualCreateInput): Promise<MuelleManualRow> {
     const departmentId = input.departmentId || null;
     if (!this.roles.canPublishIn(actor, departmentId)) {

@@ -40,14 +40,8 @@ export class MuelleAnnouncementsService {
   ) {}
 
   async list(actor: MuelleActor): Promise<MuelleAnnouncementRow[]> {
-    const visible = actor.isAdmin
-      ? {}
-      : {
-          OR: [{ departmentId: null }, { departmentId: actor.departmentId ?? "__none__" }],
-        };
-
+    // Los avisos son públicos para todo el hotel; el área solo dice quién lo publica.
     const rows = await this.db.muelleAnnouncement.findMany({
-      where: visible,
       select,
       orderBy: [{ pinned: "desc" }, { createdAt: "desc" }],
       take: 200,
@@ -55,19 +49,12 @@ export class MuelleAnnouncementsService {
     return rows.map((row) => this.toRow(actor, row));
   }
 
-  count(actor: MuelleActor): Promise<number> {
-    return this.db.muelleAnnouncement.count({
-      where: actor.isAdmin
-        ? {}
-        : { OR: [{ departmentId: null }, { departmentId: actor.departmentId ?? "__none__" }] },
-    });
+  count(_actor: MuelleActor): Promise<number> {
+    return this.db.muelleAnnouncement.count();
   }
 
   async recent(actor: MuelleActor, take = 5): Promise<MuelleAnnouncementRow[]> {
     const rows = await this.db.muelleAnnouncement.findMany({
-      where: actor.isAdmin
-        ? {}
-        : { OR: [{ departmentId: null }, { departmentId: actor.departmentId ?? "__none__" }] },
       select,
       orderBy: [{ pinned: "desc" }, { createdAt: "desc" }],
       take,

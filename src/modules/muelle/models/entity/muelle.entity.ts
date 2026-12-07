@@ -136,6 +136,8 @@ export interface MuelleOrderDetail extends MuelleOrderRow {
   canCancel: boolean;
   /** Paso que le toca firmar a esta persona, si le toca. */
   myStep: string | null;
+  /** Cotización de la que nació la orden, si aplica. */
+  quotation: { id: string; folio: string } | null;
 }
 
 export interface MuelleCatalogRow {

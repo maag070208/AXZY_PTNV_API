@@ -94,6 +94,18 @@ export class MuelleAdminService {
     };
   }
 
+  /** Centro de costos y presupuesto de un área (salen en la orden y en el PDF). */
+  async budgetOf(
+    departmentId: string | null
+  ): Promise<{ costCenter: string | null; budget: number | null }> {
+    if (!departmentId) return { costCenter: null, budget: null };
+    const row = await this.db.muelleDepartmentBudget.findUnique({
+      where: { departmentId },
+      select: { costCenter: true, budget: true },
+    });
+    return { costCenter: row?.costCenter ?? null, budget: decimalToNumber(row?.budget) };
+  }
+
   async departments(): Promise<MuelleDepartmentRow[]> {
     const rows = await this.db.department.findMany({
       select: {

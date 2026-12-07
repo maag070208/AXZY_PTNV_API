@@ -57,7 +57,7 @@ export class MuelleRolesService {
     return {
       canRequest: Boolean(actor.departmentId),
       canCreateOrder: canCreateOrder(actor),
-      canRequestQuotation: approver,
+      canRequestQuotation: canCreateOrder(actor),
       canAttendQuotation: actor.isPurchasing,
       canPublishArea: actor.isAdmin || approver,
       canPublishAll: actor.isAdmin,
@@ -75,13 +75,11 @@ export class MuelleRolesService {
     return isAreaApprover(actor) && actor.departmentId === departmentId;
   }
 
-  canViewAnnouncement(actor: MuelleActor, departmentId: string | null): boolean {
-    return actor.isAdmin || departmentId === null || departmentId === actor.departmentId;
-  }
-
   /** Manual público (todo el personal), de su área, o de todo el hotel; el admin ve todos. */
   canViewManual(actor: MuelleActor, departmentId: string | null, isPublic: boolean): boolean {
-    return isPublic || this.canViewAnnouncement(actor, departmentId);
+    return (
+      isPublic || actor.isAdmin || departmentId === null || departmentId === actor.departmentId
+    );
   }
 
   canViewOrder(actor: MuelleActor, order: OrderForRules): boolean {

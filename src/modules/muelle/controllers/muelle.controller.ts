@@ -56,6 +56,7 @@ export class MuelleController {
 
   me = async (_req: Request, res: Response) => {
     const actor = actorOf(res);
+    const budget = await this.admin.budgetOf(actor.departmentId);
     res.json({
       person: {
         id: actor.id,
@@ -63,6 +64,8 @@ export class MuelleController {
         name: actor.name,
         departmentId: actor.departmentId,
         departmentName: actor.departmentName,
+        costCenter: budget.costCenter,
+        budget: budget.budget,
       },
       roles: {
         isHead: actor.isHead,
@@ -77,12 +80,15 @@ export class MuelleController {
 
   summary = async (_req: Request, res: Response) => {
     const actor = actorOf(res);
-    const [announcements, announcementsCount, orders, quotations] = await Promise.all([
-      this.announcements.recent(actor, 5),
-      this.announcements.count(actor),
-      this.orders.summary(actor),
-      this.quotations.summary(actor),
-    ]);
+    const [announcements, announcementsCount, orders, quotations, area, manuals] =
+      await Promise.all([
+        this.announcements.recent(actor, 4),
+        this.announcements.count(actor),
+        this.orders.summary(actor),
+        this.quotations.summary(actor),
+        this.orders.areaPanel(actor),
+        this.manuals.portal(actor),
+      ]);
     res.json({
       announcements,
       counts: {
@@ -94,6 +100,9 @@ export class MuelleController {
       },
       myOrders: orders.myOrders,
       toSign: orders.toSign,
+      area: area && { ...area, quotations: quotations.areaOpen },
+      manuals,
+      myQuotations: quotations.mine,
       permissions: this.roles.permissionsOf(actor),
     });
   };

@@ -31,7 +31,7 @@ export const createMuelleModule = (deps: MuelleModuleDeps) => {
   const announcements = new MuelleAnnouncementsService(db, roles);
   const manuals = new MuelleManualsService(db, roles);
   const admin = new MuelleAdminService(db);
-  const quotations = new MuelleQuotationsService(db, roles, orders, notifier);
+  const quotations = new MuelleQuotationsService(db, roles, notifier);
   const controller = new MuelleController(
     roles,
     orders,

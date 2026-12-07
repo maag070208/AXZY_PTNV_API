@@ -3537,6 +3537,8 @@ model MuelleQuotation {
   status            String
   purchaseOrderId   String?                 @unique
   purchaseOrder     MuellePurchaseOrder?    @relation(fields: [purchaseOrderId], references: [id])
+  /// Opción que eligió el solicitante (puede cambiarla mientras esté `ready`).
+  chosenOptionId    String?
   options           MuelleQuotationOption[]
   createdAt         DateTime                @default(now())
   updatedAt         DateTime                @updatedAt
