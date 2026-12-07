@@ -115,13 +115,14 @@ export class MuelleOrdersService {
 
   async summary(actor: MuelleActor) {
     const toSignWhere = this.whereFor(actor, "to_sign");
-    const [myOrders, toSign, toSignCount] = await Promise.all([
+    const [myOrders, myOrdersCount, toSign, toSignCount] = await Promise.all([
       this.db.muellePurchaseOrder.findMany({
         where: { requesterId: actor.id },
         select: rowSelect,
         orderBy: { createdAt: "desc" },
         take: 5,
       }),
+      this.db.muellePurchaseOrder.count({ where: { requesterId: actor.id } }),
       toSignWhere
         ? this.db.muellePurchaseOrder.findMany({
             where: toSignWhere,
@@ -135,6 +136,7 @@ export class MuelleOrdersService {
 
     return {
       myOrders: myOrders.map((row) => this.toRow(row)),
+      myOrdersCount,
       toSign: { count: toSignCount, items: toSign.map((row) => this.toRow(row)) },
     };
   }

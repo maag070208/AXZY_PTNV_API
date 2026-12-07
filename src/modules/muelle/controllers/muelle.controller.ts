@@ -69,12 +69,18 @@ export class MuelleController {
 
   summary = async (_req: Request, res: Response) => {
     const actor = actorOf(res);
-    const [announcements, orders] = await Promise.all([
+    const [announcements, announcementsCount, orders] = await Promise.all([
       this.announcements.recent(actor, 5),
+      this.announcements.count(actor),
       this.orders.summary(actor),
     ]);
     res.json({
       announcements,
+      counts: {
+        announcements: announcementsCount,
+        myOrders: orders.myOrdersCount,
+        toSign: orders.toSign.count,
+      },
       myOrders: orders.myOrders,
       toSign: orders.toSign,
       permissions: this.roles.permissionsOf(actor),

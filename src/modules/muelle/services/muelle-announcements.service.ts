@@ -55,6 +55,14 @@ export class MuelleAnnouncementsService {
     return rows.map((row) => this.toRow(actor, row));
   }
 
+  count(actor: MuelleActor): Promise<number> {
+    return this.db.muelleAnnouncement.count({
+      where: actor.isAdmin
+        ? {}
+        : { OR: [{ departmentId: null }, { departmentId: actor.departmentId ?? "__none__" }] },
+    });
+  }
+
   async recent(actor: MuelleActor, take = 5): Promise<MuelleAnnouncementRow[]> {
     const rows = await this.db.muelleAnnouncement.findMany({
       where: actor.isAdmin
