@@ -18,9 +18,11 @@ import { MuelleNotifier } from "./muelle-notifier.service";
 import {
   MUELLE_NEXT_STATUS,
   MUELLE_OPEN_STATUSES,
+  canCreateOrder,
   creationSignatures,
   folioOf,
   initialStatusFor,
+  isAreaApprover,
   signStepFor,
   totalOf,
 } from "./muelle-flow";
@@ -153,6 +155,7 @@ export class MuelleOrdersService {
 
   async create(actor: MuelleActor, input: MuelleOrderCreateInput): Promise<MuelleOrderDetail> {
     if (!actor.departmentId) throw new HttpError(400, "MUELLE_DEPARTMENT_REQUIRED");
+    if (!canCreateOrder(actor)) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
 
     const department = await this.db.department.findUnique({
       where: { id: actor.departmentId },
@@ -179,7 +182,7 @@ export class MuelleOrdersService {
         });
       }
 
-      const autoHead = actor.isHead;
+      const autoHead = isAreaApprover(actor);
       const status = initialStatusFor(actor);
 
       const order = await withSerializable(this.db, async (tx) => {
@@ -437,7 +440,7 @@ export class MuelleOrdersService {
       scope = { requesterId: actor.id };
     } else if (view === "to_sign") {
       const OR: Prisma.MuellePurchaseOrderWhereInput[] = [];
-      if (actor.isHead && actor.departmentId) {
+      if (isAreaApprover(actor) && actor.departmentId) {
         OR.push({ status: "pending_head", departmentId: actor.departmentId });
       }
       if (actor.isPurchasing) OR.push({ status: "pending_purchasing" });
@@ -448,7 +451,7 @@ export class MuelleOrdersService {
       scope = {};
     } else {
       const OR: Prisma.MuellePurchaseOrderWhereInput[] = [{ requesterId: actor.id }];
-      if (actor.isHead && actor.departmentId) OR.push({ departmentId: actor.departmentId });
+      if (isAreaApprover(actor) && actor.departmentId) OR.push({ departmentId: actor.departmentId });
       scope = { OR };
     }
 
@@ -498,7 +501,7 @@ export class MuelleOrdersService {
   }
 
   private toDetail(actor: MuelleActor, row: DetailRecord): MuelleOrderDetail {
-    const myStep = this.roles.signStepOf(actor, row);
+    const myStep = signStepFor(actor, row);
     const items: MuelleOrderItemRow[] = row.items.map((item) => {
       const unitPrice = decimalToNumber(item.unitPrice);
       const quantity = decimalToNumber(item.quantity) ?? 0;

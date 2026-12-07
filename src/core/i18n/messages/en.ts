@@ -19,6 +19,11 @@ export const en: Messages = {
     MUELLE_PERSON_NOT_FOUND: "Person not found",
     MUELLE_ATTACHMENT_NOT_FOUND: "Attachment not found",
     MUELLE_INVALID_VIEW: "The requested view is not valid",
+    MUELLE_QUOTATION_NOT_FOUND: "Quotation not found",
+    MUELLE_QUOTATION_NO_OPTIONS: "The quotation has no supplier options yet",
+    MUELLE_QUOTATION_OPTION_NOT_FOUND: "Quotation option not found",
+    MUELLE_QUOTATION_FILE_NOT_FOUND: "The quotation has no file",
+    MUELLE_QUOTATION_INVALID_STATUS: "The quotation is not in the right status for this action",
     // Almacén de cocina
     TAX_RATE_INACTIVE: "The VAT rate is inactive",
     TAX_RATE_NOT_FOUND: "VAT rate not found",
@@ -938,6 +943,8 @@ export const en: Messages = {
       fulfilled: "Request {{folio}} fulfilled",
       cancelled: "Request {{folio}} cancelled",
       detail: "{{requester}} · {{department}}",
+      quotation_requested: "New quotation request {{folio}}",
+      quotation_ready: "Quotation {{folio}} ready to choose",
     },
   },
 };

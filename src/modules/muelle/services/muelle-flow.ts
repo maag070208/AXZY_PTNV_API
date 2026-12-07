@@ -25,6 +25,7 @@ export interface MuelleActorFlags {
   id?: string;
   departmentId: string | null;
   isHead: boolean;
+  isManager: boolean;
   isPurchasing: boolean;
   isDirection: boolean;
 }
@@ -36,21 +37,36 @@ export interface MuelleOrderRules {
 }
 
 /**
- * Estado inicial de una solicitud: si el solicitante es jefe de su área, su
- * firma de jefe se registra sola y la orden nace en Compras.
+ * Jefe o gerente: firman el paso 1 de su área, publican avisos y manuales de
+ * su área y piden cotizaciones. Son el mismo nivel de autoridad de área.
  */
-export const initialStatusFor = (actor: MuelleActorFlags): MuelleStatus =>
-  actor.isHead ? "pending_purchasing" : "pending_head";
+export const isAreaApprover = (actor: Pick<MuelleActorFlags, "isHead" | "isManager">): boolean =>
+  actor.isHead || actor.isManager;
 
 /**
- * Historial inicial de una solicitud. Si el solicitante es jefe, se registra
- * también su firma de jefe en el mismo movimiento (no hay doble captura).
+ * Puede abrir solicitudes de compra. Los empleados sin bandera no: el portal
+ * es para todos, pero comprar lo hacen jefes, gerentes, Compras o Dirección.
+ */
+export const canCreateOrder = (actor: MuelleActorFlags): boolean =>
+  Boolean(actor.departmentId) &&
+  (isAreaApprover(actor) || actor.isPurchasing || actor.isDirection);
+
+/**
+ * Estado inicial de una solicitud: si el solicitante es jefe o gerente de su
+ * área, su firma de jefe se registra sola y la orden nace en Compras.
+ */
+export const initialStatusFor = (actor: MuelleActorFlags): MuelleStatus =>
+  isAreaApprover(actor) ? "pending_purchasing" : "pending_head";
+
+/**
+ * Historial inicial de una solicitud. Si el solicitante es jefe o gerente, se
+ * registra también su firma de jefe en el mismo movimiento (no hay doble captura).
  */
 export const creationSignatures = (
   actor: MuelleActorFlags
 ): { step: "solicitante" | "head"; action: "created" | "approved" }[] => [
   { step: "solicitante", action: "created" },
-  ...(actor.isHead ? [{ step: "head" as const, action: "approved" as const }] : []),
+  ...(isAreaApprover(actor) ? [{ step: "head" as const, action: "approved" as const }] : []),
 ];
 
 /** Paso que esta persona debe firmar en el estado actual (null si no le toca). */
@@ -59,7 +75,7 @@ export const signStepFor = (
   order: Pick<MuelleOrderRules, "status" | "departmentId">
 ): "head" | "purchasing" | "direction" | null => {
   if (order.status === "pending_head") {
-    return actor.isHead && actor.departmentId === order.departmentId ? "head" : null;
+    return isAreaApprover(actor) && actor.departmentId === order.departmentId ? "head" : null;
   }
   if (order.status === "pending_purchasing") return actor.isPurchasing ? "purchasing" : null;
   if (order.status === "pending_direction") return actor.isDirection ? "direction" : null;
@@ -83,3 +99,6 @@ export const totalOf = (items: { quantity: number; unitPrice?: number | null }[]
 
 /** Folio `OC-0001`; el número es el consecutivo. */
 export const folioOf = (consecutive: number): string => `OC-${String(consecutive).padStart(4, "0")}`;
+
+/** Folio de cotización `CT-0001`. */
+export const quotationFolioOf = (consecutive: number): string => `CT-${String(consecutive).padStart(4, "0")}`;

@@ -20,7 +20,7 @@ export class MuelleAdminService {
         departmentId: true,
         department: { select: { name: true } },
         muelleRoles: {
-          select: { isHead: true, isPurchasing: true, isDirection: true, isAdmin: true },
+          select: { isHead: true, isManager: true, isPurchasing: true, isDirection: true, isAdmin: true },
           take: 1,
         },
       },
@@ -38,6 +38,7 @@ export class MuelleAdminService {
         departmentId: user.departmentId,
         departmentName: user.department?.name ?? null,
         isHead: flags?.isHead ?? false,
+        isManager: flags?.isManager ?? false,
         isPurchasing: flags?.isPurchasing ?? false,
         isDirection: flags?.isDirection ?? false,
         isAdmin: flags?.isAdmin ?? false,
@@ -56,6 +57,7 @@ export class MuelleAdminService {
       where: { userId },
       update: {
         ...(input.isHead !== undefined ? { isHead: input.isHead } : {}),
+        ...(input.isManager !== undefined ? { isManager: input.isManager } : {}),
         ...(input.isPurchasing !== undefined ? { isPurchasing: input.isPurchasing } : {}),
         ...(input.isDirection !== undefined ? { isDirection: input.isDirection } : {}),
         ...(input.isAdmin !== undefined ? { isAdmin: input.isAdmin } : {}),
@@ -63,11 +65,12 @@ export class MuelleAdminService {
       create: {
         userId,
         isHead: input.isHead ?? false,
+        isManager: input.isManager ?? false,
         isPurchasing: input.isPurchasing ?? false,
         isDirection: input.isDirection ?? false,
         isAdmin: input.isAdmin ?? false,
       },
-      select: { isHead: true, isPurchasing: true, isDirection: true, isAdmin: true },
+      select: { isHead: true, isManager: true, isPurchasing: true, isDirection: true, isAdmin: true },
     });
 
     // Datos del departamento para devolver la fila completa.
@@ -84,6 +87,7 @@ export class MuelleAdminService {
       departmentId: withDepartment?.departmentId ?? null,
       departmentName: withDepartment?.department?.name ?? null,
       isHead: roles.isHead,
+      isManager: roles.isManager,
       isPurchasing: roles.isPurchasing,
       isDirection: roles.isDirection,
       isAdmin: roles.isAdmin,

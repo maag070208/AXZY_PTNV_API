@@ -9,6 +9,7 @@ export interface MuelleActor {
   departmentName: string | null;
   active: boolean;
   isHead: boolean;
+  isManager: boolean;
   isPurchasing: boolean;
   isDirection: boolean;
   isAdmin: boolean;
@@ -17,6 +18,9 @@ export interface MuelleActor {
 /** Permisos ya resueltos para el front (el servidor valida igual). */
 export interface MuellePermissions {
   canRequest: boolean;
+  canCreateOrder: boolean;
+  canRequestQuotation: boolean;
+  canAttendQuotation: boolean;
   canPublishArea: boolean;
   canPublishAll: boolean;
   canSignHead: boolean;
@@ -33,6 +37,7 @@ export interface MuellePersonRow {
   departmentId: string | null;
   departmentName: string | null;
   isHead: boolean;
+  isManager: boolean;
   isPurchasing: boolean;
   isDirection: boolean;
   isAdmin: boolean;
@@ -58,6 +63,7 @@ export interface MuelleManualRow {
   title: string;
   description: string | null;
   kind: MuelleKind;
+  isPublic: boolean;
   departmentId: string | null;
   departmentName: string | null;
   fileName: string;

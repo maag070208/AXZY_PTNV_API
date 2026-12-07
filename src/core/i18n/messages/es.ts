@@ -17,6 +17,11 @@ export const es = {
     MUELLE_PERSON_NOT_FOUND: "Persona no encontrada",
     MUELLE_ATTACHMENT_NOT_FOUND: "Adjunto no encontrado",
     MUELLE_INVALID_VIEW: "La vista pedida no es válida",
+    MUELLE_QUOTATION_NOT_FOUND: "Cotización no encontrada",
+    MUELLE_QUOTATION_NO_OPTIONS: "La cotización aún no tiene opciones de proveedor",
+    MUELLE_QUOTATION_OPTION_NOT_FOUND: "Opción de cotización no encontrada",
+    MUELLE_QUOTATION_FILE_NOT_FOUND: "La cotización no tiene archivo",
+    MUELLE_QUOTATION_INVALID_STATUS: "La cotización no está en el estado correcto para esta acción",
     // Almacén de cocina
     TAX_RATE_INACTIVE: "La tasa de IVA está desactivada",
     TAX_RATE_NOT_FOUND: "Tasa de IVA no encontrada",
@@ -942,6 +947,8 @@ export const es = {
       fulfilled: "Solicitud {{folio}} surtida",
       cancelled: "Solicitud {{folio}} cancelada",
       detail: "{{requester}} · {{department}}",
+      quotation_requested: "Nueva solicitud de cotización {{folio}}",
+      quotation_ready: "Cotización {{folio}} lista para elegir",
     },
   },
 };

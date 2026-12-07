@@ -38,6 +38,7 @@ export const createMuelleRouter = (
   router.get("/manuals", asyncHandler(controller.listManuals));
   router.post("/manuals", asyncHandler(controller.uploadManual));
   router.get("/manuals/:id/file", asyncHandler(controller.downloadManual));
+  router.patch("/manuals/:id", asyncHandler(controller.updateManual));
   router.delete("/manuals/:id", asyncHandler(controller.removeManual));
 
   router.get("/purchase-orders", asyncHandler(controller.listOrders));
@@ -50,6 +51,18 @@ export const createMuelleRouter = (
   router.get(
     "/purchase-orders/:id/attachments/:attachmentId",
     asyncHandler(controller.downloadAttachment)
+  );
+
+  router.get("/quotations", asyncHandler(controller.listQuotations));
+  router.post("/quotations", asyncHandler(controller.createQuotation));
+  router.get("/quotations/:id", asyncHandler(controller.getQuotation));
+  router.post("/quotations/:id/options", asyncHandler(controller.addQuotationOption));
+  router.post("/quotations/:id/ready", asyncHandler(controller.markQuotationReady));
+  router.post("/quotations/:id/choose", asyncHandler(controller.chooseQuotationOption));
+  router.post("/quotations/:id/cancel", asyncHandler(controller.cancelQuotation));
+  router.get(
+    "/quotations/:id/options/:optionId/file",
+    asyncHandler(controller.downloadQuotationOption)
   );
 
   router.get("/catalog", asyncHandler(controller.searchCatalog));

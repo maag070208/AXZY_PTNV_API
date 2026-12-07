@@ -9,6 +9,7 @@ import { MuelleCatalogService } from "./services/muelle-catalog.service";
 import { MuelleManualsService } from "./services/muelle-manuals.service";
 import { MuelleNotifier } from "./services/muelle-notifier.service";
 import { MuelleOrdersService } from "./services/muelle-orders.service";
+import { MuelleQuotationsService } from "./services/muelle-quotations.service";
 import { MuelleRolesService } from "./services/muelle-roles.service";
 
 export interface MuelleModuleDeps {
@@ -30,7 +31,16 @@ export const createMuelleModule = (deps: MuelleModuleDeps) => {
   const announcements = new MuelleAnnouncementsService(db, roles);
   const manuals = new MuelleManualsService(db, roles);
   const admin = new MuelleAdminService(db);
-  const controller = new MuelleController(roles, orders, announcements, manuals, admin, catalog);
+  const quotations = new MuelleQuotationsService(db, roles, orders, notifier);
+  const controller = new MuelleController(
+    roles,
+    orders,
+    announcements,
+    manuals,
+    admin,
+    catalog,
+    quotations
+  );
 
   return { router: createMuelleRouter(controller, roles), roles };
 };

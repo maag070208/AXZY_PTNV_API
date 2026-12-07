@@ -1,0 +1,291 @@
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { HttpError } from "@core/middlewares/error.middleware";
+import { downloadObject, uploadObject } from "@core/services/storage";
+import type {
+  MuelleQuotationCreateInput,
+  MuelleQuotationOptionInput,
+  MuelleQuotationStatus,
+} from "../models/dto/muelle.dto";
+import type { MuelleActor } from "../models/entity/muelle.entity";
+import { MuelleNotifier } from "./muelle-notifier.service";
+import { MuelleOrdersService } from "./muelle-orders.service";
+import { MuelleRolesService } from "./muelle-roles.service";
+import { quotationFolioOf } from "./muelle-flow";
+import {
+  decimalToNumber,
+  decodeFile,
+  round2,
+  storageKey,
+  withSerializable,
+} from "./muelle.utils";
+
+const quotationSelect = {
+  id: true,
+  folio: true,
+  requesterId: true,
+  departmentId: true,
+  product: true,
+  quantity: true,
+  unit: true,
+  neededBy: true,
+  details: true,
+  suggestedSupplier: true,
+  status: true,
+  purchaseOrderId: true,
+  createdAt: true,
+  updatedAt: true,
+  requester: { select: { name: true } },
+  department: { select: { name: true } },
+  options: {
+    orderBy: { totalPrice: "asc" as const },
+    select: {
+      id: true,
+      supplier: true,
+      totalPrice: true,
+      deliveryDays: true,
+      notes: true,
+      fileName: true,
+      storageKey: true,
+      mimeType: true,
+      createdAt: true,
+    },
+  },
+} as const;
+
+type QuotationRecord = Prisma.MuelleQuotationGetPayload<{ select: typeof quotationSelect }>;
+
+/** Cotizaciones: jefe o gerente pide, Compras cotiza, el solicitante elige y nace la orden. */
+export class MuelleQuotationsService {
+  constructor(
+    private readonly db: PrismaClient,
+    private readonly roles: MuelleRolesService,
+    private readonly orders: MuelleOrdersService,
+    private readonly notifier: MuelleNotifier
+  ) {}
+
+  async list(actor: MuelleActor, view: "mine" | "to_attend" | "all") {
+    let where: Prisma.MuelleQuotationWhereInput;
+    if (view === "mine") {
+      where = { requesterId: actor.id };
+    } else if (view === "to_attend") {
+      if (!actor.isPurchasing) return [];
+      where = { status: { in: ["requested", "in_review"] } };
+    } else if (actor.isAdmin || actor.isPurchasing || actor.isDirection) {
+      where = {};
+    } else if (actor.departmentId && (actor.isHead || actor.isManager)) {
+      where = { departmentId: actor.departmentId };
+    } else {
+      where = { requesterId: actor.id };
+    }
+    const rows = await this.db.muelleQuotation.findMany({
+      where,
+      select: quotationSelect,
+      orderBy: { createdAt: "desc" },
+      take: 200,
+    });
+    return rows.map((row) => this.toRow(row));
+  }
+
+  /** Conteos para el inicio: mis cotizaciones abiertas y las que me toca atender. */
+  async summary(actor: MuelleActor) {
+    const [myOpen, toAttend] = await Promise.all([
+      this.db.muelleQuotation.count({
+        where: { requesterId: actor.id, status: { in: ["requested", "in_review", "ready"] } },
+      }),
+      actor.isPurchasing
+        ? this.db.muelleQuotation.count({ where: { status: { in: ["requested", "in_review"] } } })
+        : Promise.resolve(0),
+    ]);
+    return { myOpen, toAttend };
+  }
+
+  async create(actor: MuelleActor, input: MuelleQuotationCreateInput) {
+    if (!this.roles.permissionsOf(actor).canRequestQuotation) {
+      throw new HttpError(403, "MUELLE_NOT_ALLOWED");
+    }
+    const departmentId = actor.departmentId!;
+    const created = await withSerializable(this.db, async (tx) => {
+      const count = await tx.muelleQuotation.count();
+      return tx.muelleQuotation.create({
+        data: {
+          folio: quotationFolioOf(count + 1),
+          requesterId: actor.id,
+          departmentId,
+          product: input.product,
+          quantity: input.quantity,
+          unit: input.unit,
+          neededBy: input.neededBy ? new Date(`${input.neededBy}T12:00:00`) : null,
+          details: input.details?.trim() || null,
+          suggestedSupplier: input.suggestedSupplier?.trim() || null,
+          status: "requested",
+        },
+        select: quotationSelect,
+      });
+    });
+    await this.notifier.notifyQuotation("requested", {
+      folio: created.folio,
+      requesterId: actor.id,
+      requesterName: actor.name,
+      departmentName: actor.departmentName ?? "",
+    });
+    return this.toRow(created);
+  }
+
+  async get(actor: MuelleActor, id: string) {
+    const row = await this.load(id);
+    this.assertCanView(actor, row);
+    return this.toRow(row);
+  }
+
+  /** Compras agrega una opción de proveedor (con su PDF si lo trae). */
+  async addOption(actor: MuelleActor, id: string, input: MuelleQuotationOptionInput) {
+    this.assertPurchasing(actor);
+    const row = await this.load(id);
+    this.assertStatus(row, ["requested", "in_review"]);
+
+    const file = input.file ? decodeFile(input.file) : null;
+    const key = file ? storageKey("quotations", file.fileName) : null;
+    if (file && key) {
+      await uploadObject(key, file.buffer, file.mimeType ?? "application/octet-stream");
+    }
+
+    await this.db.$transaction(async (tx) => {
+      await tx.muelleQuotationOption.create({
+        data: {
+          quotationId: id,
+          supplier: input.supplier,
+          totalPrice: round2(input.totalPrice),
+          deliveryDays: input.deliveryDays ?? null,
+          notes: input.notes?.trim() || null,
+          storageKey: key,
+          fileName: file?.fileName ?? null,
+          mimeType: file?.mimeType ?? null,
+        },
+      });
+      if (row.status === "requested") {
+        await tx.muelleQuotation.update({ where: { id }, data: { status: "in_review" } });
+      }
+    });
+    return this.get(actor, id);
+  }
+
+  /** Compras marca la cotización lista para que el solicitante elija. */
+  async markReady(actor: MuelleActor, id: string) {
+    this.assertPurchasing(actor);
+    const row = await this.load(id);
+    this.assertStatus(row, ["in_review"]);
+    if (row.options.length === 0) throw new HttpError(409, "MUELLE_QUOTATION_NO_OPTIONS");
+
+    await this.db.muelleQuotation.update({ where: { id }, data: { status: "ready" } });
+    await this.notifier.notifyQuotation("ready", {
+      folio: row.folio,
+      requesterId: row.requesterId,
+      requesterName: row.requester.name,
+      departmentName: row.department.name,
+    });
+    return this.get(actor, id);
+  }
+
+  /** El solicitante elige una opción: nace la orden de compra ya ligada a la cotización. */
+  async choose(actor: MuelleActor, id: string, optionId: string) {
+    const row = await this.load(id);
+    if (row.requesterId !== actor.id) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
+    this.assertStatus(row, ["ready"]);
+    const option = row.options.find((o) => o.id === optionId);
+    if (!option) throw new HttpError(404, "MUELLE_QUOTATION_OPTION_NOT_FOUND");
+
+    const quantity = decimalToNumber(row.quantity) ?? 1;
+    const unitPrice = round2(decimalToNumber(option.totalPrice)! / quantity);
+    const order = await this.orders.create(actor, {
+      priority: "Media",
+      expenseType: "Operativo",
+      requiredDate: row.neededBy ? row.neededBy.toISOString().slice(0, 10) : null,
+      supplier: option.supplier,
+      justification: `Cotización ${row.folio}: ${row.product}`,
+      urgencyReason: null,
+      ticketRef: row.folio,
+      items: [{ product: row.product, sku: null, quantity, unit: row.unit, unitPrice }],
+      attachments: [],
+    });
+
+    await this.db.muelleQuotation.update({
+      where: { id },
+      data: { status: "ordered", purchaseOrderId: order.id },
+    });
+    return this.get(actor, id);
+  }
+
+  async cancel(actor: MuelleActor, id: string) {
+    const row = await this.load(id);
+    if (row.requesterId !== actor.id) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
+    this.assertStatus(row, ["requested", "in_review", "ready"]);
+    await this.db.muelleQuotation.update({ where: { id }, data: { status: "cancelled" } });
+    return this.get(actor, id);
+  }
+
+  async downloadOption(
+    actor: MuelleActor,
+    id: string,
+    optionId: string
+  ): Promise<{ buffer: Buffer; fileName: string; mimeType: string | null }> {
+    const row = await this.load(id);
+    this.assertCanView(actor, row);
+    const option = row.options.find((o) => o.id === optionId);
+    if (!option || !option.storageKey) throw new HttpError(404, "MUELLE_QUOTATION_FILE_NOT_FOUND");
+    const buffer = await downloadObject(option.storageKey);
+    return { buffer, fileName: option.fileName ?? "cotizacion", mimeType: option.mimeType };
+  }
+
+  private async load(id: string): Promise<QuotationRecord> {
+    const row = await this.db.muelleQuotation.findUnique({ where: { id }, select: quotationSelect });
+    if (!row) throw new HttpError(404, "MUELLE_QUOTATION_NOT_FOUND");
+    return row;
+  }
+
+  private assertPurchasing(actor: MuelleActor): void {
+    if (!actor.isPurchasing) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
+  }
+
+  private assertStatus(row: QuotationRecord, allowed: MuelleQuotationStatus[]): void {
+    if (!allowed.includes(row.status as MuelleQuotationStatus)) {
+      throw new HttpError(409, "MUELLE_QUOTATION_INVALID_STATUS");
+    }
+  }
+
+  private assertCanView(actor: MuelleActor, row: QuotationRecord): void {
+    if (!this.roles.canViewQuotation(actor, { requesterId: row.requesterId, departmentId: row.departmentId, status: row.status })) {
+      throw new HttpError(403, "MUELLE_NOT_ALLOWED");
+    }
+  }
+
+  private toRow(row: QuotationRecord) {
+    return {
+      id: row.id,
+      folio: row.folio,
+      requesterId: row.requesterId,
+      requesterName: row.requester.name,
+      departmentId: row.departmentId,
+      departmentName: row.department.name,
+      product: row.product,
+      quantity: decimalToNumber(row.quantity),
+      unit: row.unit,
+      neededBy: row.neededBy,
+      details: row.details,
+      suggestedSupplier: row.suggestedSupplier,
+      status: row.status as MuelleQuotationStatus,
+      purchaseOrderId: row.purchaseOrderId,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+      options: row.options.map((option) => ({
+        id: option.id,
+        supplier: option.supplier,
+        totalPrice: decimalToNumber(option.totalPrice),
+        deliveryDays: option.deliveryDays,
+        notes: option.notes,
+        hasFile: Boolean(option.storageKey),
+        fileName: option.fileName,
+        createdAt: option.createdAt,
+      })),
+    };
+  }
+}

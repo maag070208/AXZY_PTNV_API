@@ -4,6 +4,15 @@ import { z } from "zod";
 export const MUELLE_KINDS = ["Manual", "Procedimiento", "Política", "Guía", "Formato"] as const;
 export const MUELLE_PRIORITIES = ["Baja", "Media", "Alta", "Urgente"] as const;
 export const MUELLE_EXPENSE_TYPES = ["Operativo", "Capex", "Mantenimiento"] as const;
+export const MUELLE_QUOTATION_STATUSES = [
+  "requested",
+  "in_review",
+  "ready",
+  "ordered",
+  "cancelled",
+] as const;
+export type MuelleQuotationStatus = (typeof MUELLE_QUOTATION_STATUSES)[number];
+
 export const MUELLE_STATUSES = [
   "pending_head",
   "pending_purchasing",
@@ -55,9 +64,48 @@ export const MuelleManualCreateDto = z.object({
   description: z.string().trim().max(400).nullish(),
   kind: MuelleKindSchema,
   departmentId: z.string().nullish(),
+  isPublic: z.boolean().optional(),
   file: Base64FileSchema,
 });
 export type MuelleManualCreateInput = z.infer<typeof MuelleManualCreateDto>;
+
+export const MuelleManualUpdateDto = z
+  .object({
+    title: z.string().trim().min(1).max(160).optional(),
+    description: z.string().trim().max(400).nullish(),
+    kind: MuelleKindSchema.optional(),
+    isPublic: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: "EMPTY_UPDATE" });
+export type MuelleManualUpdateInput = z.infer<typeof MuelleManualUpdateDto>;
+
+const isoDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((value) => !Number.isNaN(Date.parse(`${value}T12:00:00`)), { message: "INVALID_DATE" });
+
+export const MuelleQuotationCreateDto = z.object({
+  product: z.string().trim().min(1).max(200),
+  quantity: z.coerce.number().positive().max(1_000_000),
+  unit: z.string().trim().min(1).max(30),
+  neededBy: isoDate.nullish(),
+  details: z.string().trim().max(2000).nullish(),
+  suggestedSupplier: z.string().trim().max(120).nullish(),
+});
+export type MuelleQuotationCreateInput = z.infer<typeof MuelleQuotationCreateDto>;
+
+export const MuelleQuotationOptionDto = z.object({
+  supplier: z.string().trim().min(1).max(120),
+  totalPrice: z.coerce.number().min(0).max(100_000_000),
+  deliveryDays: z.coerce.number().int().min(0).max(3650).nullish(),
+  notes: z.string().trim().max(500).nullish(),
+  file: Base64FileSchema.nullish(),
+});
+export type MuelleQuotationOptionInput = z.infer<typeof MuelleQuotationOptionDto>;
+
+export const MuelleQuotationChooseDto = z.object({
+  optionId: z.string().min(1),
+});
 
 export const MuelleOrderItemDto = z.object({
   product: z.string().trim().min(1).max(200),
@@ -111,6 +159,7 @@ export type MuelleOrderRejectInput = z.infer<typeof MuelleOrderRejectDto>;
 export const MuellePersonRolesDto = z
   .object({
     isHead: z.boolean().optional(),
+    isManager: z.boolean().optional(),
     isPurchasing: z.boolean().optional(),
     isDirection: z.boolean().optional(),
     isAdmin: z.boolean().optional(),

@@ -1,7 +1,12 @@
 import type { PrismaClient } from "@prisma/client";
 import { HttpError } from "@core/middlewares/error.middleware";
 import type { MuelleActor, MuellePermissions } from "../models/entity/muelle.entity";
-import { canCancelOrder, canFulfillOrder, signStepFor } from "./muelle-flow";
+import {
+  canCancelOrder,
+  canCreateOrder,
+  canFulfillOrder,
+  isAreaApprover,
+} from "./muelle-flow";
 
 type OrderForRules = {
   requesterId: string;
@@ -24,7 +29,7 @@ export class MuelleRolesService {
         departmentId: true,
         department: { select: { name: true } },
         muelleRoles: {
-          select: { isHead: true, isPurchasing: true, isDirection: true, isAdmin: true },
+          select: { isHead: true, isManager: true, isPurchasing: true, isDirection: true, isAdmin: true },
           take: 1,
         },
       },
@@ -40,6 +45,7 @@ export class MuelleRolesService {
       departmentId: user.departmentId,
       departmentName: user.department?.name ?? null,
       isHead: flags?.isHead ?? false,
+      isManager: flags?.isManager ?? false,
       isPurchasing: flags?.isPurchasing ?? false,
       isDirection: flags?.isDirection ?? false,
       isAdmin: flags?.isAdmin ?? false,
@@ -47,11 +53,15 @@ export class MuelleRolesService {
   }
 
   permissionsOf(actor: MuelleActor): MuellePermissions {
+    const approver = isAreaApprover(actor) && Boolean(actor.departmentId);
     return {
       canRequest: Boolean(actor.departmentId),
-      canPublishArea: actor.isAdmin || (actor.isHead && Boolean(actor.departmentId)),
+      canCreateOrder: canCreateOrder(actor),
+      canRequestQuotation: approver,
+      canAttendQuotation: actor.isPurchasing,
+      canPublishArea: actor.isAdmin || approver,
       canPublishAll: actor.isAdmin,
-      canSignHead: actor.isHead && Boolean(actor.departmentId),
+      canSignHead: approver,
       canSignPurchasing: actor.isPurchasing,
       canSignDirection: actor.isDirection,
       canManage: actor.isAdmin,
@@ -62,29 +72,27 @@ export class MuelleRolesService {
   canPublishIn(actor: MuelleActor, departmentId: string | null): boolean {
     if (actor.isAdmin) return true;
     if (!departmentId) return false;
-    return actor.isHead && actor.departmentId === departmentId;
+    return isAreaApprover(actor) && actor.departmentId === departmentId;
   }
 
   canViewAnnouncement(actor: MuelleActor, departmentId: string | null): boolean {
     return actor.isAdmin || departmentId === null || departmentId === actor.departmentId;
   }
 
-  canViewManual(actor: MuelleActor, departmentId: string | null): boolean {
-    return this.canViewAnnouncement(actor, departmentId);
+  /** Manual público (todo el personal), de su área, o de todo el hotel; el admin ve todos. */
+  canViewManual(actor: MuelleActor, departmentId: string | null, isPublic: boolean): boolean {
+    return isPublic || this.canViewAnnouncement(actor, departmentId);
   }
 
   canViewOrder(actor: MuelleActor, order: OrderForRules): boolean {
     if (actor.isAdmin || actor.isPurchasing || actor.isDirection) return true;
     if (order.requesterId === actor.id) return true;
-    return actor.isHead && actor.departmentId === order.departmentId;
+    return isAreaApprover(actor) && actor.departmentId === order.departmentId;
   }
 
-  /** Paso que esta persona debe firmar en el estado actual; null si no le toca. */
-  signStepOf(
-    actor: MuelleActor,
-    order: { status: string; departmentId: string }
-  ): "head" | "purchasing" | "direction" | null {
-    return signStepFor(actor, order);
+  /** Solicitud de cotización: la ve quien la pidió, su área (jefe/gerente), Compras y admin. */
+  canViewQuotation(actor: MuelleActor, quotation: OrderForRules): boolean {
+    return this.canViewOrder(actor, quotation);
   }
 
   canFulfill(actor: MuelleActor, order: OrderForRules): boolean {
@@ -103,11 +111,12 @@ export class MuelleRolesService {
     return [];
   }
 
+  /** Jefes y gerentes del área: los que firman el paso 1 y reciben sus solicitudes. */
   headsOf(departmentId: string): Promise<string[]> {
     return this.db.muellePersonRole
       .findMany({
         where: {
-          isHead: true,
+          OR: [{ isHead: true }, { isManager: true }],
           user: { active: true, departmentId },
         },
         select: { userId: true },

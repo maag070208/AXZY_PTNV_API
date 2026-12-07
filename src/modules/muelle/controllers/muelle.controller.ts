@@ -7,8 +7,12 @@ import {
   MuelleManualCreateDto,
   MuelleOrderCommentDto,
   MuelleOrderCreateDto,
+  MuelleManualUpdateDto,
   MuelleOrderRejectDto,
   MuellePersonRolesDto,
+  MuelleQuotationChooseDto,
+  MuelleQuotationCreateDto,
+  MuelleQuotationOptionDto,
 } from "../models/dto/muelle.dto";
 import type { MuelleActor } from "../models/entity/muelle.entity";
 import { MuelleAdminService } from "../services/muelle-admin.service";
@@ -16,9 +20,11 @@ import { MuelleAnnouncementsService } from "../services/muelle-announcements.ser
 import { MuelleCatalogService } from "../services/muelle-catalog.service";
 import { MuelleManualsService } from "../services/muelle-manuals.service";
 import { MuelleOrdersService } from "../services/muelle-orders.service";
+import { MuelleQuotationsService } from "../services/muelle-quotations.service";
 import { MuelleRolesService } from "../services/muelle-roles.service";
 
 const OPEN_VIEWS = ["mine", "to_sign", "all"] as const;
+const QUOTATION_VIEWS = ["mine", "to_attend", "all"] as const;
 
 const actorOf = (res: Response): MuelleActor => {
   const actor = res.locals.muelleActor as MuelleActor | undefined;
@@ -44,7 +50,8 @@ export class MuelleController {
     private readonly announcements: MuelleAnnouncementsService,
     private readonly manuals: MuelleManualsService,
     private readonly admin: MuelleAdminService,
-    private readonly catalog: MuelleCatalogService
+    private readonly catalog: MuelleCatalogService,
+    private readonly quotations: MuelleQuotationsService
   ) {}
 
   me = async (_req: Request, res: Response) => {
@@ -59,6 +66,7 @@ export class MuelleController {
       },
       roles: {
         isHead: actor.isHead,
+        isManager: actor.isManager,
         isPurchasing: actor.isPurchasing,
         isDirection: actor.isDirection,
         isAdmin: actor.isAdmin,
@@ -69,10 +77,11 @@ export class MuelleController {
 
   summary = async (_req: Request, res: Response) => {
     const actor = actorOf(res);
-    const [announcements, announcementsCount, orders] = await Promise.all([
+    const [announcements, announcementsCount, orders, quotations] = await Promise.all([
       this.announcements.recent(actor, 5),
       this.announcements.count(actor),
       this.orders.summary(actor),
+      this.quotations.summary(actor),
     ]);
     res.json({
       announcements,
@@ -80,6 +89,8 @@ export class MuelleController {
         announcements: announcementsCount,
         myOrders: orders.myOrdersCount,
         toSign: orders.toSign.count,
+        myQuotations: quotations.myOpen,
+        toAttendQuotations: quotations.toAttend,
       },
       myOrders: orders.myOrders,
       toSign: orders.toSign,
@@ -123,6 +134,11 @@ export class MuelleController {
   downloadManual = async (req: Request, res: Response) => {
     const file = await this.manuals.download(actorOf(res), req.params.id);
     sendFile(res, file);
+  };
+
+  updateManual = async (req: Request, res: Response) => {
+    const input = MuelleManualUpdateDto.parse(req.body);
+    res.json(await this.manuals.update(actorOf(res), req.params.id, input));
   };
 
   removeManual = async (req: Request, res: Response) => {
@@ -176,6 +192,54 @@ export class MuelleController {
       actorOf(res),
       req.params.id,
       req.params.attachmentId
+    );
+    sendFile(res, file);
+  };
+
+  // --- Cotizaciones -----------------------------------------------------------
+
+  listQuotations = async (req: Request, res: Response) => {
+    const raw = typeof req.query.view === "string" ? req.query.view : "mine";
+    const view = (QUOTATION_VIEWS as readonly string[]).includes(raw)
+      ? (raw as (typeof QUOTATION_VIEWS)[number])
+      : null;
+    if (!view) throw new HttpError(400, "MUELLE_INVALID_VIEW");
+    res.json(await this.quotations.list(actorOf(res), view));
+  };
+
+  getQuotation = async (req: Request, res: Response) => {
+    res.json(await this.quotations.get(actorOf(res), req.params.id));
+  };
+
+  createQuotation = async (req: Request, res: Response) => {
+    const input = MuelleQuotationCreateDto.parse(req.body);
+    const row = await this.quotations.create(actorOf(res), input);
+    res.status(201).json(row);
+  };
+
+  addQuotationOption = async (req: Request, res: Response) => {
+    const input = MuelleQuotationOptionDto.parse(req.body);
+    res.json(await this.quotations.addOption(actorOf(res), req.params.id, input));
+  };
+
+  markQuotationReady = async (req: Request, res: Response) => {
+    res.json(await this.quotations.markReady(actorOf(res), req.params.id));
+  };
+
+  chooseQuotationOption = async (req: Request, res: Response) => {
+    const input = MuelleQuotationChooseDto.parse(req.body);
+    res.json(await this.quotations.choose(actorOf(res), req.params.id, input.optionId));
+  };
+
+  cancelQuotation = async (req: Request, res: Response) => {
+    res.json(await this.quotations.cancel(actorOf(res), req.params.id));
+  };
+
+  downloadQuotationOption = async (req: Request, res: Response) => {
+    const file = await this.quotations.downloadOption(
+      actorOf(res),
+      req.params.id,
+      req.params.optionId
     );
     sendFile(res, file);
   };

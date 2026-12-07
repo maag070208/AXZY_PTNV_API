@@ -50,21 +50,7 @@ export class MuelleNotifier {
         lng
       );
 
-      for (const userId of new Set(recipients)) {
-        const created = (await this.notifications.createNotification({
-          userId,
-          type: "MUELLE_PURCHASE_ORDER",
-          title,
-          detail,
-        })) as { id?: string; createdAt?: Date } | null;
-        await broadcastToUser(userId, {
-          id: created?.id,
-          type: "MUELLE_PURCHASE_ORDER",
-          title,
-          detail,
-          createdAt: (created?.createdAt ?? new Date()).toISOString(),
-        }).catch(() => undefined);
-      }
+      await this.deliver(recipients, title, detail);
     } catch {
       // Best-effort: la verdad de la orden está en la base.
     }
@@ -97,5 +83,49 @@ export class MuelleNotifier {
     }
 
     return [];
+  }
+
+  /** Crea la notificación para cada destinatario y la empuja en vivo. Best-effort. */
+  private async deliver(recipients: string[], title: string, detail: string): Promise<void> {
+    for (const userId of new Set(recipients)) {
+        const created = (await this.notifications.createNotification({
+          userId,
+          type: "MUELLE_PURCHASE_ORDER",
+          title,
+          detail,
+        })) as { id?: string; createdAt?: Date } | null;
+        await broadcastToUser(userId, {
+          id: created?.id,
+          type: "MUELLE_PURCHASE_ORDER",
+          title,
+          detail,
+          createdAt: (created?.createdAt ?? new Date()).toISOString(),
+        }).catch(() => undefined);
+      }
+
+  }
+
+  /** Avisos de cotización: pedida (para Compras) y lista (para quien la pidió). */
+  async notifyQuotation(
+    event: "requested" | "ready",
+    quotation: { folio: string; requesterId: string; requesterName: string; departmentName: string }
+  ): Promise<void> {
+    try {
+      const recipients =
+        event === "requested"
+          ? await this.roles.peopleWith("isPurchasing")
+          : [quotation.requesterId];
+      if (recipients.length === 0) return;
+      const lng = await systemLanguage();
+      const title = t(`muelle.notifications.quotation_${event}`, { folio: quotation.folio }, lng);
+      const detail = t(
+        "muelle.notifications.detail",
+        { requester: quotation.requesterName, department: quotation.departmentName },
+        lng
+      );
+      await this.deliver(recipients, title, detail);
+    } catch {
+      // Best-effort: la cotización ya quedó guardada.
+    }
   }
 }

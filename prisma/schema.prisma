@@ -142,6 +142,7 @@ model Department {
   muelleAnnouncements  MuelleAnnouncement[]
   muelleManuals        MuelleManual[]
   muellePurchaseOrders MuellePurchaseOrder[]
+  muelleQuotations     MuelleQuotation[]
 
   @@map("departments")
 }
@@ -267,6 +268,7 @@ model User {
 
   // Muelle: roles por persona, documentos y órdenes de compra.
   muelleRoles          MuellePersonRole[]
+  muelleQuotations     MuelleQuotation[]              @relation("MuelleQuotationRequester")
   muelleAnnouncements  MuelleAnnouncement[]
   muelleManuals        MuelleManual[]
   muellePurchaseOrders MuellePurchaseOrder[]          @relation("MuelleRequester")
@@ -3370,6 +3372,7 @@ model MuellePersonRole {
   userId       String   @unique
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   isHead       Boolean  @default(false)
+  isManager    Boolean  @default(false)
   isPurchasing Boolean  @default(false)
   isDirection  Boolean  @default(false)
   isAdmin      Boolean  @default(false)
@@ -3412,6 +3415,8 @@ model MuelleManual {
   description  String?     @db.VarChar(400)
   /// Manual | Procedimiento | Política | Guía | Formato
   kind         String
+  /// Visible para todo el personal (publico en el manual técnico).
+  isPublic     Boolean     @default(false)
   departmentId String?
   department   Department? @relation(fields: [departmentId], references: [id])
   fileName     String
@@ -3427,6 +3432,7 @@ model MuelleManual {
 }
 
 model MuellePurchaseOrder {
+  quotation     MuelleQuotation?
   id            String                          @id @default(uuid())
   folio         String                          @unique
   requesterId   String
@@ -3511,4 +3517,49 @@ model MuelleCatalogItem {
   updatedAt DateTime @updatedAt
 
   @@map("muelle_catalog_items")
+}
+
+/// Solicitud de cotización: jefe o gerente pide precios a Compras.
+model MuelleQuotation {
+  id                String                  @id @default(uuid())
+  folio             String                  @unique
+  requesterId       String
+  requester         User                    @relation("MuelleQuotationRequester", fields: [requesterId], references: [id])
+  departmentId      String
+  department        Department              @relation(fields: [departmentId], references: [id])
+  product           String                  @db.VarChar(200)
+  quantity          Decimal                 @db.Decimal(12, 3)
+  unit              String                  @db.VarChar(30)
+  neededBy          DateTime?               @db.Date
+  details           String?                 @db.VarChar(2000)
+  suggestedSupplier String?                 @db.VarChar(120)
+  /// requested | in_review | ready | ordered | cancelled
+  status            String
+  purchaseOrderId   String?                 @unique
+  purchaseOrder     MuellePurchaseOrder?    @relation(fields: [purchaseOrderId], references: [id])
+  options           MuelleQuotationOption[]
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  @@index([departmentId, status])
+  @@index([requesterId])
+  @@map("muelle_quotations")
+}
+
+/// Opción de proveedor cotizada por Compras.
+model MuelleQuotationOption {
+  id           String          @id @default(uuid())
+  quotationId  String
+  quotation    MuelleQuotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  supplier     String          @db.VarChar(120)
+  totalPrice   Decimal         @db.Decimal(14, 2)
+  deliveryDays Int?
+  notes        String?         @db.VarChar(500)
+  storageKey   String?
+  fileName     String?
+  mimeType     String?
+  createdAt    DateTime        @default(now())
+
+  @@index([quotationId])
+  @@map("muelle_quotation_options")
 }

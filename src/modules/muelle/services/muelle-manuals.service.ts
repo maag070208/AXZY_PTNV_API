@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { deleteObject, downloadObject, uploadObject } from "@core/services/storage";
-import type { MuelleManualCreateInput } from "../models/dto/muelle.dto";
+import type { MuelleManualCreateInput, MuelleManualUpdateInput } from "../models/dto/muelle.dto";
 import type { MuelleActor, MuelleManualRow } from "../models/entity/muelle.entity";
 import { MuelleRolesService } from "./muelle-roles.service";
 import { decodeFile, storageKey } from "./muelle.utils";
@@ -11,6 +11,7 @@ const select = {
   title: true,
   description: true,
   kind: true,
+  isPublic: true,
   departmentId: true,
   fileName: true,
   storageKey: true,
@@ -28,6 +29,7 @@ type ManualRecord = {
   title: string;
   description: string | null;
   kind: string;
+  isPublic: boolean;
   departmentId: string | null;
   fileName: string;
   storageKey: string;
@@ -50,7 +52,13 @@ export class MuelleManualsService {
     const rows = await this.db.muelleManual.findMany({
       where: actor.isAdmin
         ? {}
-        : { OR: [{ departmentId: null }, { departmentId: actor.departmentId ?? "__none__" }] },
+        : {
+            OR: [
+              { isPublic: true },
+              { departmentId: null },
+              { departmentId: actor.departmentId ?? "__none__" },
+            ],
+          },
       select,
       orderBy: { createdAt: "desc" },
       take: 300,
@@ -77,6 +85,7 @@ export class MuelleManualsService {
           title: input.title,
           description: input.description || null,
           kind: input.kind,
+          isPublic: input.isPublic ?? false,
           departmentId,
           fileName: input.file.fileName,
           storageKey: key,
@@ -99,7 +108,7 @@ export class MuelleManualsService {
   ): Promise<{ buffer: Buffer; fileName: string; mimeType: string | null }> {
     const manual = await this.db.muelleManual.findUnique({ where: { id }, select });
     if (!manual) throw new HttpError(404, "MUELLE_MANUAL_NOT_FOUND");
-    if (!this.roles.canViewManual(actor, manual.departmentId)) {
+    if (!this.roles.canViewManual(actor, manual.departmentId, manual.isPublic)) {
       throw new HttpError(403, "MUELLE_NOT_ALLOWED");
     }
     const buffer = await downloadObject(manual.storageKey);
@@ -125,6 +134,26 @@ export class MuelleManualsService {
     );
   }
 
+  /** Cambia título, descripción, tipo o visibilidad. Quien puede publicar en el área del manual. */
+  async update(actor: MuelleActor, id: string, input: MuelleManualUpdateInput): Promise<MuelleManualRow> {
+    const manual = await this.db.muelleManual.findUnique({ where: { id }, select });
+    if (!manual) throw new HttpError(404, "MUELLE_MANUAL_NOT_FOUND");
+    if (!this.roles.canPublishIn(actor, manual.departmentId)) {
+      throw new HttpError(403, "MUELLE_NOT_ALLOWED");
+    }
+    const row = await this.db.muelleManual.update({
+      where: { id },
+      data: {
+        title: input.title,
+        description: input.description === undefined ? undefined : input.description || null,
+        kind: input.kind,
+        isPublic: input.isPublic,
+      },
+      select,
+    });
+    return this.toRow(actor, row);
+  }
+
   private async assertDepartment(departmentId: string | null): Promise<void> {
     if (!departmentId) return;
     const exists = await this.db.department.findUnique({
@@ -140,6 +169,7 @@ export class MuelleManualsService {
       title: row.title,
       description: row.description,
       kind: row.kind as MuelleManualRow["kind"],
+      isPublic: row.isPublic,
       departmentId: row.departmentId,
       departmentName: row.department?.name ?? null,
       fileName: row.fileName,
