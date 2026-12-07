@@ -33,7 +33,8 @@
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:report": "playwright show-report",
     "test:e2e:provision": "ts-node tests/e2e/support/cli.ts provision",
-    "test:e2e:clean": "ts-node tests/e2e/support/cli.ts clean"
+    "test:e2e:clean": "ts-node tests/e2e/support/cli.ts clean",
+    "muelle:admin": "ts-node prisma/muelle-admin.ts"
   },
   "prisma": {
     "seed": "ts-node -r tsconfig-paths/register prisma/seed.ts"

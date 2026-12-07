@@ -1,0 +1,559 @@
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { HttpError } from "@core/middlewares/error.middleware";
+import { deleteObject, downloadObject, uploadObject } from "@core/services/storage";
+import type {
+  MuelleOrderCreateInput,
+  MuelleStatus,
+} from "../models/dto/muelle.dto";
+import type {
+  MuelleActor,
+  MuelleAttachmentRow,
+  MuelleOrderDetail,
+  MuelleOrderItemRow,
+  MuelleOrderRow,
+  MuelleSignatureRow,
+} from "../models/entity/muelle.entity";
+import { MuelleCatalogService } from "./muelle-catalog.service";
+import { MuelleNotifier } from "./muelle-notifier.service";
+import {
+  MUELLE_NEXT_STATUS,
+  MUELLE_OPEN_STATUSES,
+  creationSignatures,
+  folioOf,
+  initialStatusFor,
+  signStepFor,
+  totalOf,
+} from "./muelle-flow";
+import { MuelleRolesService } from "./muelle-roles.service";
+import {
+  decimalToNumber,
+  decodeFile,
+  round2,
+  storageKey,
+  withSerializable,
+} from "./muelle.utils";
+
+const rowSelect = {
+  id: true,
+  folio: true,
+  requesterId: true,
+  departmentId: true,
+  priority: true,
+  expenseType: true,
+  requiredDate: true,
+  supplier: true,
+  ticketRef: true,
+  total: true,
+  status: true,
+  createdAt: true,
+  requester: { select: { name: true } },
+  department: { select: { name: true } },
+  items: { select: { product: true }, orderBy: { id: "asc" }, take: 1 },
+  _count: { select: { items: true } },
+} as const;
+
+const detailSelect = {
+  ...rowSelect,
+  justification: true,
+  urgencyReason: true,
+  items: {
+    select: {
+      id: true,
+      product: true,
+      sku: true,
+      quantity: true,
+      unit: true,
+      unitPrice: true,
+    },
+    orderBy: { id: "asc" },
+  },
+  signatures: {
+    select: {
+      id: true,
+      step: true,
+      action: true,
+      personId: true,
+      comment: true,
+      createdAt: true,
+      person: { select: { name: true } },
+    },
+    orderBy: { createdAt: "asc" },
+  },
+  attachments: {
+    select: { id: true, fileName: true, mimeType: true, sizeBytes: true, createdAt: true },
+    orderBy: { createdAt: "asc" },
+  },
+  department: { select: { name: true, muelleBudget: { select: { costCenter: true, budget: true } } } },
+} as const;
+
+type RowRecord = Prisma.MuellePurchaseOrderGetPayload<{ select: typeof rowSelect }>;
+type DetailRecord = Prisma.MuellePurchaseOrderGetPayload<{ select: typeof detailSelect }>;
+
+export class MuelleOrdersService {
+  constructor(
+    private readonly db: PrismaClient,
+    private readonly roles: MuelleRolesService,
+    private readonly catalog: MuelleCatalogService,
+    private readonly notifier: MuelleNotifier
+  ) {}
+
+  async list(
+    actor: MuelleActor,
+    view: "mine" | "to_sign" | "all",
+    query?: string
+  ): Promise<MuelleOrderRow[]> {
+    const where = this.whereFor(actor, view, query);
+    if (!where) return [];
+    const rows = await this.db.muellePurchaseOrder.findMany({
+      where,
+      select: rowSelect,
+      orderBy: { createdAt: "desc" },
+      take: 200,
+    });
+    return rows.map((row) => this.toRow(row));
+  }
+
+  async summary(actor: MuelleActor) {
+    const toSignWhere = this.whereFor(actor, "to_sign");
+    const [myOrders, toSign, toSignCount] = await Promise.all([
+      this.db.muellePurchaseOrder.findMany({
+        where: { requesterId: actor.id },
+        select: rowSelect,
+        orderBy: { createdAt: "desc" },
+        take: 5,
+      }),
+      toSignWhere
+        ? this.db.muellePurchaseOrder.findMany({
+            where: toSignWhere,
+            select: rowSelect,
+            orderBy: { createdAt: "desc" },
+            take: 5,
+          })
+        : Promise.resolve([]),
+      toSignWhere ? this.db.muellePurchaseOrder.count({ where: toSignWhere }) : Promise.resolve(0),
+    ]);
+
+    return {
+      myOrders: myOrders.map((row) => this.toRow(row)),
+      toSign: { count: toSignCount, items: toSign.map((row) => this.toRow(row)) },
+    };
+  }
+
+  async get(actor: MuelleActor, id: string): Promise<MuelleOrderDetail> {
+    const order = await this.db.muellePurchaseOrder.findUnique({
+      where: { id },
+      select: detailSelect,
+    });
+    if (!order) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
+    if (!this.roles.canViewOrder(actor, order)) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
+    return this.toDetail(actor, order);
+  }
+
+  async create(actor: MuelleActor, input: MuelleOrderCreateInput): Promise<MuelleOrderDetail> {
+    if (!actor.departmentId) throw new HttpError(400, "MUELLE_DEPARTMENT_REQUIRED");
+
+    const department = await this.db.department.findUnique({
+      where: { id: actor.departmentId },
+      select: { name: true },
+    });
+    if (!department) throw new HttpError(400, "MUELLE_DEPARTMENT_REQUIRED");
+
+    const total = totalOf(input.items);
+
+    // Los adjuntos viajan en base64: se suben antes de la transacción. Si algo
+    // falla, se borran los objetos ya subidos para no dejar huérfanos.
+    let committed = false;
+    const files = (input.attachments ?? []).map((file) => decodeFile(file));
+    const uploaded: { key: string; fileName: string; mimeType: string | null; sizeBytes: number }[] = [];
+    try {
+      for (const file of files) {
+        const key = storageKey("purchase-orders", file.fileName);
+        await uploadObject(key, file.buffer, file.mimeType ?? "application/octet-stream");
+        uploaded.push({
+          key,
+          fileName: file.fileName,
+          mimeType: file.mimeType,
+          sizeBytes: file.buffer.length,
+        });
+      }
+
+      const autoHead = actor.isHead;
+      const status = initialStatusFor(actor);
+
+      const order = await withSerializable(this.db, async (tx) => {
+        const folio = await this.nextFolio(tx);
+        const created = await tx.muellePurchaseOrder.create({
+          data: {
+            folio,
+            requesterId: actor.id,
+            departmentId: actor.departmentId!,
+            priority: input.priority,
+            expenseType: input.expenseType,
+            requiredDate: input.requiredDate ? new Date(`${input.requiredDate}T12:00:00`) : null,
+            supplier: input.supplier?.trim() || null,
+            justification: input.justification,
+            urgencyReason: input.urgencyReason?.trim() || null,
+            ticketRef: input.ticketRef?.trim() || null,
+            total,
+            status,
+            items: {
+              create: input.items.map((item) => ({
+                product: item.product,
+                sku: item.sku?.trim() || null,
+                quantity: item.quantity,
+                unit: item.unit,
+                unitPrice: item.unitPrice ?? null,
+              })),
+            },
+            attachments: {
+              create: uploaded.map((file) => ({
+                fileName: file.fileName,
+                storageKey: file.key,
+                mimeType: file.mimeType,
+                sizeBytes: file.sizeBytes,
+              })),
+            },
+            signatures: {
+              create: creationSignatures(actor).map((signature) => ({
+                ...signature,
+                personId: actor.id,
+              })),
+            },
+          },
+          select: { id: true, folio: true, status: true },
+        });
+
+        await this.catalog.upsertMany(tx, input.items);
+        return created;
+      });
+      committed = true;
+
+      const base = {
+        id: order.id,
+        folio: order.folio,
+        requesterId: actor.id,
+        requesterName: actor.name,
+        departmentId: actor.departmentId,
+        departmentName: department.name,
+        status: order.status,
+      };
+
+      await this.notifier.notify("created", base);
+      if (autoHead) {
+        await this.notifier.notify("approved", base);
+      }
+
+      return this.get(actor, order.id);
+    } catch (err) {
+      // Solo se limpian los objetos si la orden NO llegó a la base; después del
+      // commit los adjuntos pertenecen a la orden.
+      if (!committed) {
+        await Promise.all(uploaded.map((file) => deleteObject(file.key).catch(() => undefined)));
+      }
+      throw err;
+    }
+  }
+
+  async approve(actor: MuelleActor, id: string, comment?: string): Promise<MuelleOrderDetail> {
+    const order = await this.db.muellePurchaseOrder.findUnique({
+      where: { id },
+      select: { id: true, folio: true, status: true, requesterId: true, departmentId: true },
+    });
+    if (!order) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
+
+    const step = this.assertCanSign(actor, order);
+    const nextStatus = MUELLE_NEXT_STATUS[order.status as MuelleStatus];
+    if (!nextStatus) throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
+
+    await withSerializable(this.db, async (tx) => {
+      const updated = await tx.muellePurchaseOrder.updateMany({
+        where: { id, status: order.status },
+        data: { status: nextStatus },
+      });
+      if (updated.count === 0) throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
+      await tx.muellePurchaseOrderSignature.create({
+        data: {
+          orderId: id,
+          step,
+          action: "approved",
+          personId: actor.id,
+          comment: comment?.trim() || null,
+        },
+      });
+    });
+
+    const detail = await this.get(actor, id);
+    await this.notifier.notify("approved", this.notifyPayload(detail));
+    return detail;
+  }
+
+  async reject(actor: MuelleActor, id: string, comment: string): Promise<MuelleOrderDetail> {
+    const order = await this.db.muellePurchaseOrder.findUnique({
+      where: { id },
+      select: { id: true, folio: true, status: true, requesterId: true, departmentId: true },
+    });
+    if (!order) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
+
+    const step = this.assertCanSign(actor, order);
+    if (!comment.trim()) throw new HttpError(400, "MUELLE_COMMENT_REQUIRED");
+
+    await withSerializable(this.db, async (tx) => {
+      const updated = await tx.muellePurchaseOrder.updateMany({
+        where: { id, status: order.status },
+        data: { status: "rejected" },
+      });
+      if (updated.count === 0) throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
+      await tx.muellePurchaseOrderSignature.create({
+        data: {
+          orderId: id,
+          step,
+          action: "rejected",
+          personId: actor.id,
+          comment: comment.trim(),
+        },
+      });
+    });
+
+    const detail = await this.get(actor, id);
+    await this.notifier.notify("rejected", this.notifyPayload(detail));
+    return detail;
+  }
+
+  async fulfill(actor: MuelleActor, id: string, comment?: string): Promise<MuelleOrderDetail> {
+    const order = await this.db.muellePurchaseOrder.findUnique({
+      where: { id },
+      select: { status: true },
+    });
+    if (!order) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
+    if (!actor.isPurchasing) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
+    if (order.status !== "authorized") throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
+
+    await withSerializable(this.db, async (tx) => {
+      const updated = await tx.muellePurchaseOrder.updateMany({
+        where: { id, status: "authorized" },
+        data: { status: "fulfilled" },
+      });
+      if (updated.count === 0) throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
+      await tx.muellePurchaseOrderSignature.create({
+        data: {
+          orderId: id,
+          step: "fulfilled",
+          action: "fulfilled",
+          personId: actor.id,
+          comment: comment?.trim() || null,
+        },
+      });
+    });
+
+    const detail = await this.get(actor, id);
+    await this.notifier.notify("fulfilled", this.notifyPayload(detail));
+    return detail;
+  }
+
+  async cancel(actor: MuelleActor, id: string, comment?: string): Promise<MuelleOrderDetail> {
+    const order = await this.db.muellePurchaseOrder.findUnique({
+      where: { id },
+      select: { id: true, requesterId: true, status: true },
+    });
+    if (!order) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
+    if (order.requesterId !== actor.id) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
+    if (!MUELLE_OPEN_STATUSES.includes(order.status as MuelleStatus)) {
+      throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
+    }
+
+    await withSerializable(this.db, async (tx) => {
+      const updated = await tx.muellePurchaseOrder.updateMany({
+        where: { id, status: order.status },
+        data: { status: "cancelled" },
+      });
+      if (updated.count === 0) throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
+      await tx.muellePurchaseOrderSignature.create({
+        data: {
+          orderId: id,
+          step: "solicitante",
+          action: "cancelled",
+          personId: actor.id,
+          comment: comment?.trim() || null,
+        },
+      });
+    });
+
+    const detail = await this.get(actor, id);
+    await this.notifier.notify("cancelled", this.notifyPayload(detail));
+    return detail;
+  }
+
+  /** Descarga de una cotización adjunta, solo para quien puede ver la orden. */
+  async attachment(
+    actor: MuelleActor,
+    orderId: string,
+    attachmentId: string
+  ): Promise<{ buffer: Buffer; fileName: string; mimeType: string | null }> {
+    const order = await this.db.muellePurchaseOrder.findUnique({
+      where: { id: orderId },
+      select: {
+        requesterId: true,
+        departmentId: true,
+        status: true,
+        attachments: {
+          where: { id: attachmentId },
+          select: { fileName: true, storageKey: true, mimeType: true },
+        },
+      },
+    });
+    if (!order || order.attachments.length === 0) {
+      throw new HttpError(404, "MUELLE_ATTACHMENT_NOT_FOUND");
+    }
+    if (!this.roles.canViewOrder(actor, order)) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
+
+    const attachment = order.attachments[0];
+    const buffer = await downloadObject(attachment.storageKey);
+    return { buffer, fileName: attachment.fileName, mimeType: attachment.mimeType };
+  }
+
+  private whereFor(
+    actor: MuelleActor,
+    view: "mine" | "to_sign" | "all",
+    query?: string
+  ): Prisma.MuellePurchaseOrderWhereInput | null {
+    const q = query?.trim();
+    const search: Prisma.MuellePurchaseOrderWhereInput | undefined = q
+      ? {
+          OR: [
+            { folio: { contains: q, mode: "insensitive" } },
+            { supplier: { contains: q, mode: "insensitive" } },
+            { justification: { contains: q, mode: "insensitive" } },
+            { requester: { name: { contains: q, mode: "insensitive" } } },
+            { department: { name: { contains: q, mode: "insensitive" } } },
+          ],
+        }
+      : undefined;
+
+    let scope: Prisma.MuellePurchaseOrderWhereInput;
+
+    if (view === "mine") {
+      scope = { requesterId: actor.id };
+    } else if (view === "to_sign") {
+      const OR: Prisma.MuellePurchaseOrderWhereInput[] = [];
+      if (actor.isHead && actor.departmentId) {
+        OR.push({ status: "pending_head", departmentId: actor.departmentId });
+      }
+      if (actor.isPurchasing) OR.push({ status: "pending_purchasing" });
+      if (actor.isDirection) OR.push({ status: "pending_direction" });
+      if (OR.length === 0) return null;
+      scope = { OR };
+    } else if (actor.isAdmin || actor.isPurchasing || actor.isDirection) {
+      scope = {};
+    } else {
+      const OR: Prisma.MuellePurchaseOrderWhereInput[] = [{ requesterId: actor.id }];
+      if (actor.isHead && actor.departmentId) OR.push({ departmentId: actor.departmentId });
+      scope = { OR };
+    }
+
+    return search ? { AND: [scope, search] } : scope;
+  }
+
+  private assertCanSign(
+    actor: MuelleActor,
+    order: { status: string; departmentId: string }
+  ): string {
+    if (!MUELLE_OPEN_STATUSES.includes(order.status as MuelleStatus)) {
+      throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
+    }
+    const step = signStepFor(actor, order);
+    if (!step) throw new HttpError(403, "MUELLE_NOT_YOUR_SIGNATURE");
+    return step;
+  }
+
+  private async nextFolio(tx: Prisma.TransactionClient): Promise<string> {
+    const rows = await tx.$queryRaw<{ next: number }[]>`
+      SELECT COALESCE(MAX(CAST(SUBSTRING("folio" FROM 4) AS INTEGER)), 0) + 1 AS "next"
+      FROM "muelle_purchase_orders"
+      WHERE "folio" ~ '^OC-[0-9]+$'
+    `;
+    return folioOf(Number(rows[0]?.next ?? 1));
+  }
+
+  private toRow(row: RowRecord): MuelleOrderRow {
+    return {
+      id: row.id,
+      folio: row.folio,
+      requesterId: row.requesterId,
+      requesterName: row.requester.name,
+      departmentId: row.departmentId,
+      departmentName: row.department.name,
+      priority: row.priority as MuelleOrderRow["priority"],
+      expenseType: row.expenseType,
+      requiredDate: row.requiredDate,
+      supplier: row.supplier,
+      ticketRef: row.ticketRef,
+      total: decimalToNumber(row.total) ?? 0,
+      status: row.status as MuelleStatus,
+      firstProduct: row.items[0]?.product ?? "",
+      itemsCount: row._count.items,
+      createdAt: row.createdAt,
+    };
+  }
+
+  private toDetail(actor: MuelleActor, row: DetailRecord): MuelleOrderDetail {
+    const myStep = this.roles.signStepOf(actor, row);
+    const items: MuelleOrderItemRow[] = row.items.map((item) => {
+      const unitPrice = decimalToNumber(item.unitPrice);
+      const quantity = decimalToNumber(item.quantity) ?? 0;
+      return {
+        id: item.id,
+        product: item.product,
+        sku: item.sku,
+        quantity,
+        unit: item.unit,
+        unitPrice,
+        amount: unitPrice === null ? null : round2(unitPrice * quantity),
+      };
+    });
+
+    const signatures: MuelleSignatureRow[] = row.signatures.map((signature) => ({
+      id: signature.id,
+      step: signature.step,
+      action: signature.action,
+      personId: signature.personId,
+      personName: signature.person.name,
+      comment: signature.comment,
+      createdAt: signature.createdAt,
+    }));
+
+    const attachments: MuelleAttachmentRow[] = row.attachments.map((attachment) => ({
+      id: attachment.id,
+      fileName: attachment.fileName,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+      createdAt: attachment.createdAt,
+    }));
+
+    return {
+      ...this.toRow(row),
+      justification: row.justification,
+      urgencyReason: row.urgencyReason,
+      costCenter: row.department.muelleBudget?.costCenter ?? null,
+      budget: decimalToNumber(row.department.muelleBudget?.budget),
+      items,
+      signatures,
+      attachments,
+      canSign: myStep !== null,
+      canFulfill: this.roles.canFulfill(actor, row),
+      canCancel: this.roles.canCancel(actor, row),
+      myStep,
+    };
+  }
+
+  private notifyPayload(detail: MuelleOrderDetail) {
+    return {
+      id: detail.id,
+      folio: detail.folio,
+      requesterId: detail.requesterId,
+      requesterName: detail.requesterName,
+      departmentId: detail.departmentId,
+      departmentName: detail.departmentName,
+      status: detail.status,
+    };
+  }
+}

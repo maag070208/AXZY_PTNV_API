@@ -3,6 +3,22 @@ import type { Messages } from "./es";
 // Textos de la API en inglés (mismas llaves que `es.ts`).
 export const en: Messages = {
   errors: {
+    // Muelle
+    MUELLE_NOT_ALLOWED: "You do not have permission for this action in Muelle",
+    MUELLE_ADMIN_ONLY: "Only the Muelle administrator can do this",
+    MUELLE_DEPARTMENT_REQUIRED: "Your user has no department assigned. Ask IT to assign one so you can create purchase requests.",
+    MUELLE_ORDER_NOT_FOUND: "Purchase order not found",
+    MUELLE_ORDER_INVALID_STATE: "The order is not in the right state for this action",
+    MUELLE_NOT_YOUR_SIGNATURE: "It is not your turn to sign this order",
+    MUELLE_COMMENT_REQUIRED: "Write the reason for rejecting",
+    MUELLE_FILE_TOO_LARGE: "The file exceeds the {{max}} MB limit",
+    MUELLE_FILE_EMPTY: "The file is empty",
+    MUELLE_INVALID_BASE64: "The file did not arrive in the expected format",
+    MUELLE_ANNOUNCEMENT_NOT_FOUND: "Announcement not found",
+    MUELLE_MANUAL_NOT_FOUND: "Manual not found",
+    MUELLE_PERSON_NOT_FOUND: "Person not found",
+    MUELLE_ATTACHMENT_NOT_FOUND: "Attachment not found",
+    MUELLE_INVALID_VIEW: "The requested view is not valid",
     // Almacén de cocina
     TAX_RATE_INACTIVE: "The VAT rate is inactive",
     TAX_RATE_NOT_FOUND: "VAT rate not found",
@@ -911,6 +927,17 @@ export const en: Messages = {
       title: "Purchase order {{number}}",
       preview: "Purchase order for {{supplier}}",
       hint: "The order's PDF is attached to this email.",
+    },
+  },
+  muelle: {
+    notifications: {
+      created: "New purchase request {{folio}}",
+      pending: "Request {{folio}} is waiting for your signature",
+      authorized: "Request {{folio}} authorized",
+      rejected: "Request {{folio}} rejected",
+      fulfilled: "Request {{folio}} fulfilled",
+      cancelled: "Request {{folio}} cancelled",
+      detail: "{{requester}} · {{department}}",
     },
   },
 };

@@ -1,0 +1,203 @@
+import type { Request, Response } from "express";
+import { HttpError } from "@core/middlewares/error.middleware";
+import {
+  MuelleAnnouncementCreateDto,
+  MuelleAnnouncementUpdateDto,
+  MuelleDepartmentBudgetDto,
+  MuelleManualCreateDto,
+  MuelleOrderCommentDto,
+  MuelleOrderCreateDto,
+  MuelleOrderRejectDto,
+  MuellePersonRolesDto,
+} from "../models/dto/muelle.dto";
+import type { MuelleActor } from "../models/entity/muelle.entity";
+import { MuelleAdminService } from "../services/muelle-admin.service";
+import { MuelleAnnouncementsService } from "../services/muelle-announcements.service";
+import { MuelleCatalogService } from "../services/muelle-catalog.service";
+import { MuelleManualsService } from "../services/muelle-manuals.service";
+import { MuelleOrdersService } from "../services/muelle-orders.service";
+import { MuelleRolesService } from "../services/muelle-roles.service";
+
+const OPEN_VIEWS = ["mine", "to_sign", "all"] as const;
+
+const actorOf = (res: Response): MuelleActor => {
+  const actor = res.locals.muelleActor as MuelleActor | undefined;
+  if (!actor) throw new HttpError(401, "UNAUTHENTICATED");
+  return actor;
+};
+
+const sendFile = (
+  res: Response,
+  file: { buffer: Buffer; fileName: string; mimeType: string | null }
+) => {
+  const safe = file.fileName.replace(/["\r\n]/g, "_");
+  res.setHeader("Content-Type", file.mimeType || "application/octet-stream");
+  res.setHeader("Content-Disposition", `attachment; filename="${safe}"`);
+  res.setHeader("Content-Length", file.buffer.length);
+  res.send(file.buffer);
+};
+
+export class MuelleController {
+  constructor(
+    private readonly roles: MuelleRolesService,
+    private readonly orders: MuelleOrdersService,
+    private readonly announcements: MuelleAnnouncementsService,
+    private readonly manuals: MuelleManualsService,
+    private readonly admin: MuelleAdminService,
+    private readonly catalog: MuelleCatalogService
+  ) {}
+
+  me = async (_req: Request, res: Response) => {
+    const actor = actorOf(res);
+    res.json({
+      person: {
+        id: actor.id,
+        username: actor.username,
+        name: actor.name,
+        departmentId: actor.departmentId,
+        departmentName: actor.departmentName,
+      },
+      roles: {
+        isHead: actor.isHead,
+        isPurchasing: actor.isPurchasing,
+        isDirection: actor.isDirection,
+        isAdmin: actor.isAdmin,
+      },
+      permissions: this.roles.permissionsOf(actor),
+    });
+  };
+
+  summary = async (_req: Request, res: Response) => {
+    const actor = actorOf(res);
+    const [announcements, orders] = await Promise.all([
+      this.announcements.recent(actor, 5),
+      this.orders.summary(actor),
+    ]);
+    res.json({
+      announcements,
+      myOrders: orders.myOrders,
+      toSign: orders.toSign,
+      permissions: this.roles.permissionsOf(actor),
+    });
+  };
+
+  // --- Avisos -----------------------------------------------------------------
+
+  listAnnouncements = async (_req: Request, res: Response) => {
+    res.json(await this.announcements.list(actorOf(res)));
+  };
+
+  createAnnouncement = async (req: Request, res: Response) => {
+    const input = MuelleAnnouncementCreateDto.parse(req.body);
+    const row = await this.announcements.create(actorOf(res), input);
+    res.status(201).json(row);
+  };
+
+  updateAnnouncement = async (req: Request, res: Response) => {
+    const input = MuelleAnnouncementUpdateDto.parse(req.body);
+    res.json(await this.announcements.update(actorOf(res), req.params.id, input));
+  };
+
+  removeAnnouncement = async (req: Request, res: Response) => {
+    res.json(await this.announcements.remove(actorOf(res), req.params.id));
+  };
+
+  // --- Manuales ---------------------------------------------------------------
+
+  listManuals = async (_req: Request, res: Response) => {
+    res.json(await this.manuals.list(actorOf(res)));
+  };
+
+  uploadManual = async (req: Request, res: Response) => {
+    const input = MuelleManualCreateDto.parse(req.body);
+    const row = await this.manuals.upload(actorOf(res), input);
+    res.status(201).json(row);
+  };
+
+  downloadManual = async (req: Request, res: Response) => {
+    const file = await this.manuals.download(actorOf(res), req.params.id);
+    sendFile(res, file);
+  };
+
+  removeManual = async (req: Request, res: Response) => {
+    res.json(await this.manuals.remove(actorOf(res), req.params.id));
+  };
+
+  // --- Órdenes ----------------------------------------------------------------
+
+  listOrders = async (req: Request, res: Response) => {
+    const raw = typeof req.query.view === "string" ? req.query.view : "mine";
+    const view = (OPEN_VIEWS as readonly string[]).includes(raw)
+      ? (raw as (typeof OPEN_VIEWS)[number])
+      : null;
+    if (!view) throw new HttpError(400, "MUELLE_INVALID_VIEW");
+    const q = typeof req.query.q === "string" ? req.query.q : undefined;
+    res.json(await this.orders.list(actorOf(res), view, q));
+  };
+
+  getOrder = async (req: Request, res: Response) => {
+    res.json(await this.orders.get(actorOf(res), req.params.id));
+  };
+
+  createOrder = async (req: Request, res: Response) => {
+    const input = MuelleOrderCreateDto.parse(req.body);
+    const order = await this.orders.create(actorOf(res), input);
+    res.status(201).json(order);
+  };
+
+  approveOrder = async (req: Request, res: Response) => {
+    const input = MuelleOrderCommentDto.parse(req.body);
+    res.json(await this.orders.approve(actorOf(res), req.params.id, input.comment));
+  };
+
+  rejectOrder = async (req: Request, res: Response) => {
+    const input = MuelleOrderRejectDto.parse(req.body);
+    res.json(await this.orders.reject(actorOf(res), req.params.id, input.comment));
+  };
+
+  fulfillOrder = async (req: Request, res: Response) => {
+    const input = MuelleOrderCommentDto.parse(req.body);
+    res.json(await this.orders.fulfill(actorOf(res), req.params.id, input.comment));
+  };
+
+  cancelOrder = async (req: Request, res: Response) => {
+    const input = MuelleOrderCommentDto.parse(req.body);
+    res.json(await this.orders.cancel(actorOf(res), req.params.id, input.comment));
+  };
+
+  downloadAttachment = async (req: Request, res: Response) => {
+    const file = await this.orders.attachment(
+      actorOf(res),
+      req.params.id,
+      req.params.attachmentId
+    );
+    sendFile(res, file);
+  };
+
+  // --- Catálogo ---------------------------------------------------------------
+
+  searchCatalog = async (req: Request, res: Response) => {
+    const q = typeof req.query.q === "string" ? req.query.q : undefined;
+    res.json(await this.catalog.search(q));
+  };
+
+  // --- Administración ---------------------------------------------------------
+
+  people = async (_req: Request, res: Response) => {
+    res.json(await this.admin.people());
+  };
+
+  updatePersonRoles = async (req: Request, res: Response) => {
+    const input = MuellePersonRolesDto.parse(req.body);
+    res.json(await this.admin.setRoles(req.params.userId, input));
+  };
+
+  departments = async (_req: Request, res: Response) => {
+    res.json(await this.admin.departments());
+  };
+
+  updateDepartmentBudget = async (req: Request, res: Response) => {
+    const input = MuelleDepartmentBudgetDto.parse(req.body);
+    res.json(await this.admin.setBudget(req.params.departmentId, input));
+  };
+}

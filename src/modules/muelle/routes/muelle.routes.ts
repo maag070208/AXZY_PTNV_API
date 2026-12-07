@@ -1,0 +1,67 @@
+import { Router } from "express";
+import { authenticate } from "@core/middlewares/auth.middleware";
+import { HttpError } from "@core/middlewares/error.middleware";
+import { asyncHandler } from "@core/utils/asyncHandler";
+import type { MuelleController } from "../controllers/muelle.controller";
+import type { MuelleActor } from "../models/entity/muelle.entity";
+import type { MuelleRolesService } from "../services/muelle-roles.service";
+
+export const createMuelleRouter = (
+  controller: MuelleController,
+  roles: MuelleRolesService
+): Router => {
+  const router = Router();
+
+  const loadActor = asyncHandler(async (req, res, next) => {
+    if (!req.user) throw new HttpError(401, "UNAUTHENTICATED");
+    res.locals.muelleActor = await roles.actor(req.user.id);
+    next();
+  });
+
+  const requireAdmin = asyncHandler(async (_req, res, next) => {
+    const actor = res.locals.muelleActor as MuelleActor | undefined;
+    if (!actor?.isAdmin) throw new HttpError(403, "MUELLE_ADMIN_ONLY");
+    next();
+  });
+
+  router.use(authenticate);
+  router.use(loadActor);
+
+  router.get("/me", asyncHandler(controller.me));
+  router.get("/summary", asyncHandler(controller.summary));
+
+  router.get("/announcements", asyncHandler(controller.listAnnouncements));
+  router.post("/announcements", asyncHandler(controller.createAnnouncement));
+  router.patch("/announcements/:id", asyncHandler(controller.updateAnnouncement));
+  router.delete("/announcements/:id", asyncHandler(controller.removeAnnouncement));
+
+  router.get("/manuals", asyncHandler(controller.listManuals));
+  router.post("/manuals", asyncHandler(controller.uploadManual));
+  router.get("/manuals/:id/file", asyncHandler(controller.downloadManual));
+  router.delete("/manuals/:id", asyncHandler(controller.removeManual));
+
+  router.get("/purchase-orders", asyncHandler(controller.listOrders));
+  router.post("/purchase-orders", asyncHandler(controller.createOrder));
+  router.get("/purchase-orders/:id", asyncHandler(controller.getOrder));
+  router.post("/purchase-orders/:id/approve", asyncHandler(controller.approveOrder));
+  router.post("/purchase-orders/:id/reject", asyncHandler(controller.rejectOrder));
+  router.post("/purchase-orders/:id/fulfill", asyncHandler(controller.fulfillOrder));
+  router.post("/purchase-orders/:id/cancel", asyncHandler(controller.cancelOrder));
+  router.get(
+    "/purchase-orders/:id/attachments/:attachmentId",
+    asyncHandler(controller.downloadAttachment)
+  );
+
+  router.get("/catalog", asyncHandler(controller.searchCatalog));
+
+  router.get("/admin/people", requireAdmin, asyncHandler(controller.people));
+  router.patch("/admin/people/:userId", requireAdmin, asyncHandler(controller.updatePersonRoles));
+  router.get("/admin/departments", requireAdmin, asyncHandler(controller.departments));
+  router.put(
+    "/admin/departments/:departmentId/budget",
+    requireAdmin,
+    asyncHandler(controller.updateDepartmentBudget)
+  );
+
+  return router;
+};

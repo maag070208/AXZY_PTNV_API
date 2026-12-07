@@ -1,0 +1,140 @@
+import type { PrismaClient } from "@prisma/client";
+import { HttpError } from "@core/middlewares/error.middleware";
+import type {
+  MuelleDepartmentBudgetInput,
+  MuellePersonRolesInput,
+} from "../models/dto/muelle.dto";
+import type { MuelleDepartmentRow, MuellePersonRow } from "../models/entity/muelle.entity";
+import { decimalToNumber } from "./muelle.utils";
+
+export class MuelleAdminService {
+  constructor(private readonly db: PrismaClient) {}
+
+  async people(): Promise<MuellePersonRow[]> {
+    const users = await this.db.user.findMany({
+      select: {
+        id: true,
+        username: true,
+        name: true,
+        active: true,
+        departmentId: true,
+        department: { select: { name: true } },
+        muelleRoles: {
+          select: { isHead: true, isPurchasing: true, isDirection: true, isAdmin: true },
+          take: 1,
+        },
+      },
+      orderBy: [{ active: "desc" }, { name: "asc" }],
+      take: 500,
+    });
+
+    return users.map((user) => {
+      const flags = user.muelleRoles[0];
+      return {
+        id: user.id,
+        username: user.username,
+        name: user.name,
+        active: user.active,
+        departmentId: user.departmentId,
+        departmentName: user.department?.name ?? null,
+        isHead: flags?.isHead ?? false,
+        isPurchasing: flags?.isPurchasing ?? false,
+        isDirection: flags?.isDirection ?? false,
+        isAdmin: flags?.isAdmin ?? false,
+      };
+    });
+  }
+
+  async setRoles(userId: string, input: MuellePersonRolesInput): Promise<MuellePersonRow> {
+    const user = await this.db.user.findUnique({
+      where: { id: userId },
+      select: { id: true, username: true, name: true, active: true },
+    });
+    if (!user) throw new HttpError(404, "MUELLE_PERSON_NOT_FOUND");
+
+    const roles = await this.db.muellePersonRole.upsert({
+      where: { userId },
+      update: {
+        ...(input.isHead !== undefined ? { isHead: input.isHead } : {}),
+        ...(input.isPurchasing !== undefined ? { isPurchasing: input.isPurchasing } : {}),
+        ...(input.isDirection !== undefined ? { isDirection: input.isDirection } : {}),
+        ...(input.isAdmin !== undefined ? { isAdmin: input.isAdmin } : {}),
+      },
+      create: {
+        userId,
+        isHead: input.isHead ?? false,
+        isPurchasing: input.isPurchasing ?? false,
+        isDirection: input.isDirection ?? false,
+        isAdmin: input.isAdmin ?? false,
+      },
+      select: { isHead: true, isPurchasing: true, isDirection: true, isAdmin: true },
+    });
+
+    // Datos del departamento para devolver la fila completa.
+    const withDepartment = await this.db.user.findUnique({
+      where: { id: userId },
+      select: { departmentId: true, department: { select: { name: true } } },
+    });
+
+    return {
+      id: user.id,
+      username: user.username,
+      name: user.name,
+      active: user.active,
+      departmentId: withDepartment?.departmentId ?? null,
+      departmentName: withDepartment?.department?.name ?? null,
+      isHead: roles.isHead,
+      isPurchasing: roles.isPurchasing,
+      isDirection: roles.isDirection,
+      isAdmin: roles.isAdmin,
+    };
+  }
+
+  async departments(): Promise<MuelleDepartmentRow[]> {
+    const rows = await this.db.department.findMany({
+      select: {
+        id: true,
+        name: true,
+        active: true,
+        muelleBudget: { select: { costCenter: true, budget: true } },
+      },
+      orderBy: { name: "asc" },
+    });
+
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      active: row.active,
+      costCenter: row.muelleBudget?.costCenter ?? null,
+      budget: decimalToNumber(row.muelleBudget?.budget),
+    }));
+  }
+
+  async setBudget(
+    departmentId: string,
+    input: MuelleDepartmentBudgetInput
+  ): Promise<MuelleDepartmentRow> {
+    const department = await this.db.department.findUnique({
+      where: { id: departmentId },
+      select: { id: true, name: true, active: true },
+    });
+    if (!department) throw new HttpError(404, "DEPARTMENT_NOT_FOUND");
+
+    const costCenter = input.costCenter?.trim() || null;
+    const budget = input.budget === null || input.budget === undefined ? null : input.budget;
+
+    await this.db.muelleDepartmentBudget.upsert({
+      where: { departmentId },
+      update: { costCenter, budget },
+      create: { departmentId, costCenter, budget },
+    });
+
+    return {
+      id: department.id,
+      name: department.name,
+      active: department.active,
+      costCenter,
+      budget,
+    };
+  }
+}

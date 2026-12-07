@@ -294,6 +294,18 @@ async function main() {
   await prisma.supplierInvoiceLine.deleteMany({});
   await prisma.supplierInvoice.deleteMany({});
 
+  // Muelle: el historial de firmas y las órdenes apuntan a `users`; los avisos
+  // y manuales también. Se vacían antes de borrar personas.
+  await prisma.muellePurchaseOrderSignature.deleteMany({});
+  await prisma.muellePurchaseOrderItem.deleteMany({});
+  await prisma.muellePurchaseOrderAttachment.deleteMany({});
+  await prisma.muellePurchaseOrder.deleteMany({});
+  await prisma.muelleAnnouncement.deleteMany({});
+  await prisma.muelleManual.deleteMany({});
+  await prisma.muellePersonRole.deleteMany({});
+  await prisma.muelleDepartmentBudget.deleteMany({});
+  await prisma.muelleCatalogItem.deleteMany({});
+
   // Referencias OPCIONALES a `users` en tablas que sí deben sobrevivir al corte
   // (configuración del sistema y políticas): se anulan para poder borrar los
   // usuarios sin perder la configuración.
@@ -335,6 +347,19 @@ async function main() {
     bloodTypeId: bloodTypeName ? bloodTypeIdByName.get(bloodTypeName) ?? null : null,
   }));
   await prisma.user.createMany({ data: users });
+
+  // Primeros administradores de Muelle (los mismos de la operación actual).
+  // En una base que ya tiene usuarios el seed no corre: para una base existente
+  // está `npm run muelle:admin -- <usuario...>`.
+  const muelleAdmins = await prisma.user.findMany({
+    where: { username: { in: ["MarcoH", "aamaro"] } },
+    select: { id: true },
+  });
+  if (muelleAdmins.length > 0) {
+    await prisma.muellePersonRole.createMany({
+      data: muelleAdmins.map((u) => ({ userId: u.id, isAdmin: true })),
+    });
+  }
 
   const notifications = loadFixture("notifications");
   await prisma.notification.createMany({ data: notifications });

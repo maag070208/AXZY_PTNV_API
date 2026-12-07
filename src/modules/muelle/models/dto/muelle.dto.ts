@@ -1,0 +1,125 @@
+import { z } from "zod";
+
+/** Valores canónicos de Muelle (el front los traduce). */
+export const MUELLE_KINDS = ["Manual", "Procedimiento", "Política", "Guía", "Formato"] as const;
+export const MUELLE_PRIORITIES = ["Baja", "Media", "Alta", "Urgente"] as const;
+export const MUELLE_EXPENSE_TYPES = ["Operativo", "Capex", "Mantenimiento"] as const;
+export const MUELLE_STATUSES = [
+  "pending_head",
+  "pending_purchasing",
+  "pending_direction",
+  "authorized",
+  "fulfilled",
+  "rejected",
+  "cancelled",
+] as const;
+
+export type MuelleKind = (typeof MUELLE_KINDS)[number];
+export type MuellePriority = (typeof MUELLE_PRIORITIES)[number];
+export type MuelleExpenseType = (typeof MUELLE_EXPENSE_TYPES)[number];
+export type MuelleStatus = (typeof MUELLE_STATUSES)[number];
+
+const MuelleKindSchema = z.enum(MUELLE_KINDS);
+const MuellePrioritySchema = z.enum(MUELLE_PRIORITIES);
+const MuelleExpenseTypeSchema = z.enum(MUELLE_EXPENSE_TYPES);
+
+/** Archivo en base64 SIN el prefijo `data:` (el navegador lo quita). */
+const Base64FileSchema = z.object({
+  fileName: z.string().trim().min(1).max(255),
+  mimeType: z.string().trim().max(160).nullish(),
+  base64: z.string().min(1),
+});
+
+export type MuelleFileInput = z.infer<typeof Base64FileSchema>;
+
+export const MuelleAnnouncementCreateDto = z.object({
+  title: z.string().trim().min(1).max(160),
+  body: z.string().trim().min(1).max(5000),
+  pinned: z.boolean().optional(),
+  departmentId: z.string().nullish(),
+});
+export type MuelleAnnouncementCreateInput = z.infer<typeof MuelleAnnouncementCreateDto>;
+
+export const MuelleAnnouncementUpdateDto = z
+  .object({
+    title: z.string().trim().min(1).max(160).optional(),
+    body: z.string().trim().min(1).max(5000).optional(),
+    pinned: z.boolean().optional(),
+    departmentId: z.string().nullish(),
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: "EMPTY_UPDATE" });
+export type MuelleAnnouncementUpdateInput = z.infer<typeof MuelleAnnouncementUpdateDto>;
+
+export const MuelleManualCreateDto = z.object({
+  title: z.string().trim().min(1).max(160),
+  description: z.string().trim().max(400).nullish(),
+  kind: MuelleKindSchema,
+  departmentId: z.string().nullish(),
+  file: Base64FileSchema,
+});
+export type MuelleManualCreateInput = z.infer<typeof MuelleManualCreateDto>;
+
+export const MuelleOrderItemDto = z.object({
+  product: z.string().trim().min(1).max(200),
+  sku: z.string().trim().max(60).nullish(),
+  quantity: z.coerce.number().positive().max(1_000_000),
+  unit: z.string().trim().min(1).max(30),
+  unitPrice: z.coerce.number().min(0).max(100_000_000).nullish(),
+});
+export type MuelleOrderItemInput = z.infer<typeof MuelleOrderItemDto>;
+
+export const MuelleOrderCreateDto = z
+  .object({
+    priority: MuellePrioritySchema,
+    expenseType: MuelleExpenseTypeSchema,
+    requiredDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .refine((value) => !Number.isNaN(Date.parse(`${value}T12:00:00`)), {
+        message: "INVALID_DATE",
+      })
+      .nullish(),
+    supplier: z.string().trim().max(160).nullish(),
+    justification: z.string().trim().min(1).max(2000),
+    urgencyReason: z.string().trim().max(1000).nullish(),
+    ticketRef: z.string().trim().max(80).nullish(),
+    items: z.array(MuelleOrderItemDto).min(1).max(100),
+    attachments: z.array(Base64FileSchema).max(5).optional(),
+  })
+  .superRefine((value, ctx) => {
+    const high = value.priority === "Alta" || value.priority === "Urgente";
+    if (high && !value.urgencyReason?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["urgencyReason"],
+        message: "URGENCY_REASON_REQUIRED",
+      });
+    }
+  });
+export type MuelleOrderCreateInput = z.infer<typeof MuelleOrderCreateDto>;
+
+export const MuelleOrderCommentDto = z.object({
+  comment: z.string().trim().max(500).optional(),
+});
+export type MuelleOrderCommentInput = z.infer<typeof MuelleOrderCommentDto>;
+
+export const MuelleOrderRejectDto = z.object({
+  comment: z.string().trim().min(1).max(500),
+});
+export type MuelleOrderRejectInput = z.infer<typeof MuelleOrderRejectDto>;
+
+export const MuellePersonRolesDto = z
+  .object({
+    isHead: z.boolean().optional(),
+    isPurchasing: z.boolean().optional(),
+    isDirection: z.boolean().optional(),
+    isAdmin: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, { message: "EMPTY_UPDATE" });
+export type MuellePersonRolesInput = z.infer<typeof MuellePersonRolesDto>;
+
+export const MuelleDepartmentBudgetDto = z.object({
+  costCenter: z.string().trim().max(80).nullish(),
+  budget: z.coerce.number().min(0).max(1_000_000_000).nullish(),
+});
+export type MuelleDepartmentBudgetInput = z.infer<typeof MuelleDepartmentBudgetDto>;

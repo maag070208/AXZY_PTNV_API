@@ -1,6 +1,22 @@
 // Textos de la API en español. `en.ts` debe tener exactamente las mismas llaves.
 export const es = {
   errors: {
+    // Muelle
+    MUELLE_NOT_ALLOWED: "No tienes permiso para esta acción en Muelle",
+    MUELLE_ADMIN_ONLY: "Solo el administrador de Muelle puede hacer esto",
+    MUELLE_DEPARTMENT_REQUIRED: "Tu usuario no tiene departamento asignado. Pide a Sistemas que te lo asigne para poder crear solicitudes de compra.",
+    MUELLE_ORDER_NOT_FOUND: "Orden de compra no encontrada",
+    MUELLE_ORDER_INVALID_STATE: "La orden no está en el estado correcto para esta acción",
+    MUELLE_NOT_YOUR_SIGNATURE: "No es tu turno de firmar esta orden",
+    MUELLE_COMMENT_REQUIRED: "Escribe el motivo del rechazo",
+    MUELLE_FILE_TOO_LARGE: "El archivo pasa del límite de {{max}} MB",
+    MUELLE_FILE_EMPTY: "El archivo está vacío",
+    MUELLE_INVALID_BASE64: "El archivo no llegó en el formato esperado",
+    MUELLE_ANNOUNCEMENT_NOT_FOUND: "Aviso no encontrado",
+    MUELLE_MANUAL_NOT_FOUND: "Manual no encontrado",
+    MUELLE_PERSON_NOT_FOUND: "Persona no encontrada",
+    MUELLE_ATTACHMENT_NOT_FOUND: "Adjunto no encontrado",
+    MUELLE_INVALID_VIEW: "La vista pedida no es válida",
     // Almacén de cocina
     TAX_RATE_INACTIVE: "La tasa de IVA está desactivada",
     TAX_RATE_NOT_FOUND: "Tasa de IVA no encontrada",
@@ -914,6 +930,18 @@ export const es = {
       title: "Orden de compra {{number}}",
       preview: "Orden de compra para {{supplier}}",
       hint: "El PDF de la orden va adjunto a este correo.",
+    },
+  },
+
+  muelle: {
+    notifications: {
+      created: "Nueva solicitud de compra {{folio}}",
+      pending: "La solicitud {{folio}} espera tu firma",
+      authorized: "Solicitud {{folio}} autorizada",
+      rejected: "Solicitud {{folio}} rechazada",
+      fulfilled: "Solicitud {{folio}} surtida",
+      cancelled: "Solicitud {{folio}} cancelada",
+      detail: "{{requester}} · {{department}}",
     },
   },
 };

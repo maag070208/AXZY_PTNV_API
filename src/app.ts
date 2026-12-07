@@ -14,6 +14,11 @@ import apiRouter from "@modules/api.router";
 export const createApp = () => {
   const app = express();
 
+  // Muelle sube manuales y cotizaciones en base64 (hasta 20 MB por archivo).
+  // Su parser va ANTES del global de 1 MB; body-parser marca el cuerpo y el
+  // global lo omite, así que solo Muelle acepta cuerpos grandes.
+  app.use("/api/v1/muelle", express.json({ limit: "30mb" }));
+
   app.use([
     cors({
       origin: config.WEB_ORIGIN,
