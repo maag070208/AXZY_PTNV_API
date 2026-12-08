@@ -358,7 +358,18 @@ export class ScheduleRosterImportService {
     );
 
     const wb = new ExcelJS.Workbook();
-    const ws = wb.addWorksheet("Rol", { views: [{ state: "frozen", ySplit: 1, xSplit: 2 }] });
+    // Instructivo ARRIBA de la tabla, en la misma hoja: los jefes no abren
+    // otras pestañas. La carga busca el encabezado en las primeras 15 filas,
+    // así que estas filas no estorban.
+    const guide = [
+      `CÓMO LLENAR ESTA HOJA · Semana del ${dayHeaderLabel(days[0])} al ${dayHeaderLabel(days[6])}`,
+      "1) En cada día pon el turno: elígelo de la lista o escribe las horas, por ejemplo 7AM-3PM, 3PM-11PM, 11PM-7AM.",
+      "2) Si ese día no trabaja escribe: DESCANSO, VACACIONES, PERMISO CON GOCE, PERMISO SIN GOCE, INCAPACIDAD o FALTA.",
+      "3) Un turno por celda. El turno de noche (11PM-7AM) va en el día en que EMPIEZA. Celda vacía = ese día no se cambia.",
+      "4) NO cambies el No. EMPLEADO ni las fechas de los encabezados. Guarda el archivo y súbelo en Horarios → Rol semanal → Cargar.",
+    ];
+    const headerRow = guide.length + 2;
+    const ws = wb.addWorksheet("Rol", { views: [{ state: "frozen", ySplit: headerRow, xSplit: 2 }] });
     const lists = wb.addWorksheet("Listas", { state: "hidden" });
     const info = wb.addWorksheet("Instrucciones");
 
@@ -366,8 +377,17 @@ export class ScheduleRosterImportService {
     options.forEach((o, i) => (lists.getCell(i + 1, 1).value = o));
 
     const headers = ["No. EMPLEADO", "NOMBRE", "ÁREA", ...days.map(dayHeaderLabel), "INCIDENCIAS"];
-    ws.addRow(headers);
-    const head = ws.getRow(1);
+    guide.forEach((text, i) => {
+      const r = ws.getRow(i + 1);
+      r.getCell(1).value = text;
+      ws.mergeCells(i + 1, 1, i + 1, headers.length);
+      r.font = { bold: i === 0, size: i === 0 ? 13 : 11, color: { argb: "FF5A3E00" } };
+      r.alignment = { vertical: "middle", wrapText: true };
+      r.height = i === 0 ? 22 : 18;
+      r.getCell(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFF4CC" } };
+    });
+    ws.getRow(headerRow).values = headers;
+    const head = ws.getRow(headerRow);
     head.font = { bold: true, color: { argb: "FFFFFFFF" } };
     head.alignment = { horizontal: "center", vertical: "middle", wrapText: true };
     head.height = 26;
@@ -402,6 +422,10 @@ export class ScheduleRosterImportService {
           allowBlank: true,
           formulae: [`Listas!$A$1:$A$${options.length}`],
           showErrorMessage: false,
+          // Globo de ayuda al pararse en la celda.
+          showInputMessage: true,
+          promptTitle: "Turno o estado",
+          prompt: "Elige de la lista o escribe las horas (7AM-3PM). Si no trabaja: DESCANSO, VACACIONES, PERMISO, INCAPACIDAD o FALTA.",
         };
       }
     }
