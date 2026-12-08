@@ -5,7 +5,7 @@
  * revisó es lo que se escribe.
  */
 
-export const IMPORT_DAY_TYPES = ["SHIFT", "REST", "VACATION", "PERMISSION", "SICK", "ABSENT"] as const;
+export const IMPORT_DAY_TYPES = ["SHIFT", "REST", "VACATION", "PERMISSION_PAID", "PERMISSION_UNPAID", "SICK", "ABSENT"] as const;
 export type ImportDayType = (typeof IMPORT_DAY_TYPES)[number];
 
 /** Topes de la carga. */
@@ -38,10 +38,16 @@ const STATUS_CODES: Record<string, ImportDayType> = {
   VAC: "VACATION",
   V: "VACATION",
   VACATION: "VACATION",
-  PERMISO: "PERMISSION",
-  PERM: "PERMISSION",
-  P: "PERMISSION",
-  PERMISSION: "PERMISSION",
+  "PERMISO CON GOCE": "PERMISSION_PAID",
+  "PERMISO CGS": "PERMISSION_PAID",
+  PGS: "PERMISSION_PAID",
+  PG: "PERMISSION_PAID",
+  "PAID PERMISSION": "PERMISSION_PAID",
+  "PERMISO SIN GOCE": "PERMISSION_UNPAID",
+  "PERMISO SGS": "PERMISSION_UNPAID",
+  PSG: "PERMISSION_UNPAID",
+  PS: "PERMISSION_UNPAID",
+  "UNPAID PERMISSION": "PERMISSION_UNPAID",
   INCAPACIDAD: "SICK",
   INC: "SICK",
   I: "SICK",
@@ -51,13 +57,17 @@ const STATUS_CODES: Record<string, ImportDayType> = {
   ABSENT: "ABSENT",
 };
 
+/** "PERMISO" a secas se acepta como con goce, pero la vista previa avisa. */
+const AMBIGUOUS_PERMISSION = new Set(["PERMISO", "PERM", "P", "PERMISSION"]);
+
 /** Texto de estado para la plantilla (el dropdown). */
 export const STATUS_LABELS: { label: string; dayType: ImportDayType }[] = [
-  { label: "DESCANSO", dayType: "REST" },
   { label: "VACACIONES", dayType: "VACATION" },
-  { label: "PERMISO", dayType: "PERMISSION" },
+  { label: "PERMISO CON GOCE", dayType: "PERMISSION_PAID" },
+  { label: "PERMISO SIN GOCE", dayType: "PERMISSION_UNPAID" },
   { label: "INCAPACIDAD", dayType: "SICK" },
   { label: "FALTA", dayType: "ABSENT" },
+  { label: "DESCANSO", dayType: "REST" },
 ];
 
 /** Sin acentos, mayúsculas y espacios colapsados: así se comparan nombres. */
@@ -120,7 +130,7 @@ export const parseHours = (raw: string): ParsedHours => {
 
 export type CellResolution =
   | { kind: "EMPTY" }
-  | { kind: "DAY_TYPE"; dayType: Exclude<ImportDayType, "SHIFT"> }
+  | { kind: "DAY_TYPE"; dayType: Exclude<ImportDayType, "SHIFT">; assumedPaid?: boolean }
   | { kind: "SHIFT"; scheduleId: string; scheduleName: string }
   | { kind: "ERROR"; code: ImportCellErrorCode; candidates?: string[] };
 
@@ -154,7 +164,14 @@ export const resolveCell = (raw: unknown, schedules: ScheduleLite[], dayKey: str
   }
 
   const status = STATUS_CODES[norm];
-  if (status && status !== "SHIFT") return { kind: "DAY_TYPE", dayType: status as Exclude<ImportDayType, "SHIFT"> };
+  if (status && status !== "SHIFT") {
+    return {
+      kind: "DAY_TYPE",
+      dayType: status as Exclude<ImportDayType, "SHIFT">,
+      ...(AMBIGUOUS_PERMISSION.has(norm) && { assumedPaid: true }),
+    };
+  }
+  if (AMBIGUOUS_PERMISSION.has(norm)) return { kind: "DAY_TYPE", dayType: "PERMISSION_PAID", assumedPaid: true };
 
   const hours = parseHours(text);
   if (hours.kind === "MANY") return { kind: "ERROR", code: "ONE_SHIFT_PER_CELL" };
@@ -247,6 +264,8 @@ export interface PlannedCell {
   /** SET que deja la celda igual que como estaba. */
   unchanged: boolean;
   error: { code: ImportCellErrorCode; candidates?: string[] } | null;
+  /** Aviso (no bloquea): `PERMISSION_ASSUMED_PAID` = «PERMISO» se tomó como con goce. */
+  warning: "PERMISSION_ASSUMED_PAID" | null;
 }
 
 export interface PlannedRow {
@@ -276,6 +295,7 @@ export interface RosterImportPlan {
     changedCells: number;
     unchangedCells: number;
     errorCells: number;
+    warningCells: number;
   };
 }
 
@@ -301,7 +321,8 @@ export const plan = (raw: RosterImportRawRow[], ctx: RosterImportContext): Roste
 
     const cells = ctx.days.map((date, i): PlannedCell => {
       const text = String(r.cells[i] ?? "").trim();
-      const before = person ? stateOf(ctx.current.get(`${person.id}|${date}`)) : null;
+      // Fuera de alcance (o sin persona válida) no se revela lo que el rol tiene hoy.
+      const before = person && !rowError ? stateOf(ctx.current.get(`${person.id}|${date}`)) : null;
       const res = resolveCell(text, ctx.schedules, date);
       const empty: PlannedCell = {
         date,
@@ -313,6 +334,7 @@ export const plan = (raw: RosterImportRawRow[], ctx: RosterImportContext): Roste
         after: null,
         unchanged: false,
         error: null,
+        warning: null,
       };
       if (res.kind === "EMPTY") return empty;
       if (res.kind === "ERROR") {
@@ -329,6 +351,7 @@ export const plan = (raw: RosterImportRawRow[], ctx: RosterImportContext): Roste
         dayType: after.dayType,
         after,
         unchanged: before?.dayType === after.dayType && (before?.scheduleName ?? null) === after.scheduleName,
+        warning: res.kind === "DAY_TYPE" && res.assumedPaid ? "PERMISSION_ASSUMED_PAID" : null,
       };
     });
 
@@ -337,11 +360,12 @@ export const plan = (raw: RosterImportRawRow[], ctx: RosterImportContext): Roste
     return {
       row: r.row,
       employeeNumber: r.employeeNumber,
-      name: person?.name ?? r.name,
+      // Con error de fila (p. ej. otra área) solo se devuelve el nombre que traía el archivo.
+      name: person && !rowError ? person.name : r.name,
       area: r.area,
       userId: person?.id ?? null,
       departmentId: person?.departmentId ?? null,
-      departmentName: person?.departmentName ?? null,
+      departmentName: person && !rowError ? person.departmentName : null,
       rowError,
       cells,
       weekNote: incidents ? incidents : null,
@@ -360,6 +384,30 @@ export const plan = (raw: RosterImportRawRow[], ctx: RosterImportContext): Roste
       changedCells: rows.filter((r) => r.valid).flatMap((r) => r.cells).filter((c) => c.action === "SET" && !c.unchanged).length,
       unchangedCells: allCells.filter((c) => c.action === "SET" && c.unchanged).length,
       errorCells: allCells.filter((c) => c.action === "ERROR").length,
+      warningCells: allCells.filter((c) => c.warning).length,
     },
   };
 };
+
+/** Detalle de lo que NO se guardó (una entrada por fila; `date` = null para errores de la fila completa). */
+export interface SkippedRowDetail {
+  row: number;
+  employeeNumber: string;
+  name: string;
+  problems: { date: string | null; raw: string; code: ImportRowErrorCode | ImportCellErrorCode; candidates?: string[] }[];
+}
+
+export const skippedRows = (rows: PlannedRow[]): SkippedRowDetail[] =>
+  rows
+    .filter((r) => !r.valid)
+    .map((r) => ({
+      row: r.row,
+      employeeNumber: r.employeeNumber,
+      name: r.name,
+      problems: [
+        ...(r.rowError ? [{ date: null, raw: r.employeeNumber, code: r.rowError.code }] : []),
+        ...r.cells
+          .filter((c) => c.action === "ERROR" && c.error)
+          .map((c) => ({ date: c.date, raw: c.raw, code: (c.error as NonNullable<PlannedCell["error"]>).code, candidates: c.error?.candidates })),
+      ],
+    }));

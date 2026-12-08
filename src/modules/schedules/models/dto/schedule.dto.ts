@@ -171,7 +171,8 @@ const WeeklyAttendanceTotalsSchema = z.object({
   absences: z.number(),
   incompleteDays: z.number(),
   vacationDays: z.number(),
-  permissionDays: z.number(),
+  permissionPaidDays: z.number(),
+  permissionUnpaidDays: z.number(),
   sickDays: z.number(),
   workedDays: z.number(),
 });
@@ -199,7 +200,7 @@ export const WeeklyAttendanceReportSchema = registry.register(
         days: z.array(
           z.object({
             date: z.string(),
-            status: z.enum(["WORKED", "OVERTIME", "ABSENCE", "INCOMPLETE", "REST", "REST_WORKED", "VACATION", "PERMISSION", "SICK", "NO_INFO", "FUTURE"]),
+            status: z.enum(["WORKED", "OVERTIME", "ABSENCE", "INCOMPLETE", "REST", "REST_WORKED", "VACATION", "PERMISSION_PAID", "PERMISSION_UNPAID", "SICK", "NO_INFO", "FUTURE"]),
             entryAt: z.string().nullable(),
             exitAt: z.string().nullable(),
             sessions: z.array(
@@ -248,7 +249,7 @@ export const PeopleAttendanceQuerySchema = registry.register(
 
 const PeopleAttendanceDaySchema = z.object({
   date: z.string(),
-  status: z.enum(["ATTENDED", "LATE", "ABSENCE", "REST", "PENDING", "NO_INFO"]),
+  status: z.enum(["ATTENDED", "LATE", "ABSENCE", "REST", "PENDING", "NO_INFO", "VACATION", "PERMISSION_PAID", "PERMISSION_UNPAID", "SICK"]),
   entryAt: z.string().nullable(),
   exitAt: z.string().nullable(),
   workedMinutes: z.number(),
@@ -314,7 +315,7 @@ export const PeopleAttendanceResponseSchema = registry.register(
 /* Rol semanal                                                         */
 /* ------------------------------------------------------------------ */
 
-const DAY_TYPE_VALUES = ["SHIFT", "REST", "VACATION", "PERMISSION", "SICK", "ABSENT"] as const;
+const DAY_TYPE_VALUES = ["SHIFT", "REST", "VACATION", "PERMISSION_PAID", "PERMISSION_UNPAID", "SICK", "ABSENT"] as const;
 const DATE_KEY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "DATE_FORMAT");
 
 export const RosterQueryDto = registry.register(
@@ -336,7 +337,7 @@ export const RosterCellSchema = registry.register(
     scheduleName: z.string().nullable(),
     restDay: z.boolean(),
     /** Estado del día guardado en el rol; `null` = sin entrada de rol (manda el horario base). */
-    dayType: z.enum(DAY_TYPE_VALUES).nullable(),
+    dayType: z.enum([...DAY_TYPE_VALUES, "UNAVAILABLE"]).nullable(),
     note: z.string().nullable(),
     startTime: z.string().nullable(),
     endTime: z.string().nullable(),
@@ -358,6 +359,7 @@ export const RosterResponseSchema = registry.register(
         baseScheduleName: z.string().nullable(),
         /** INCIDENCIAS de la semana (nota libre). */
         weekNote: z.string().nullable(),
+        editable: z.boolean(),
         cells: z.array(RosterCellSchema),
       })
     ),
@@ -374,7 +376,7 @@ export const RosterSaveDto = registry.register(
           date: DATE_KEY,
           scheduleId: z.string().min(1).nullable().optional(),
           restDay: z.boolean().optional(),
-          /** Estado sin turno: REST | VACATION | PERMISSION | SICK | ABSENT. */
+          /** Estado sin turno: REST | VACATION | PERMISSION_PAID | PERMISSION_UNPAID | SICK | ABSENT. */
           dayType: z.enum(DAY_TYPE_VALUES).optional(),
           note: z.string().max(300).nullable().optional(),
           clear: z.boolean().optional(),

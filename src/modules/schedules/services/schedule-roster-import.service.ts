@@ -12,6 +12,7 @@ import {
   STATUS_LABELS,
   normalizeText,
   plan,
+  skippedRows,
   type CurrentCell,
   type ImportDayType,
   type PersonLite,
@@ -231,6 +232,8 @@ export class ScheduleRosterImportService {
       week: days[0],
       rowsApplied: outcome.result.summary.validRows,
       rowsSkipped: outcome.result.summary.errorRows,
+      /** Cada fila no guardada con su día y motivo (el resumen de la web). */
+      skipped: skippedRows(outcome.result.rows),
       cellsWritten: outcome.cells,
       weekNotes: outcome.notes,
     };
@@ -407,7 +410,7 @@ export class ScheduleRosterImportService {
     const lines = [
       `Rol semanal del ${dayHeaderLabel(days[0])} al ${dayHeaderLabel(days[6])}.`,
       "Llena una celda por persona y día: elige un horario de la lista o escribe las horas (7AM-3PM, 11PM-7AM, 7:00 a 15:00).",
-      "Estados: DESCANSO, VACACIONES, PERMISO, INCAPACIDAD, FALTA. Celda vacía = no se toca ese día.",
+      "Estados: VACACIONES, PERMISO CON GOCE, PERMISO SIN GOCE, INCAPACIDAD, FALTA, DESCANSO. «PERMISO» a secas se toma como con goce (la vista previa lo avisa). Celda vacía = no se toca ese día.",
       "Un turno por celda: si hay rotación, se pone día por día. Un turno nocturno (11PM-7AM) se anota en el día en que empieza.",
       "No cambies el No. EMPLEADO ni los encabezados con la fecha: la carga se rechaza si la semana no coincide.",
       "INCIDENCIAS es informativa (por ejemplo, 1 Hra extra): se guarda como nota de la semana; las horas extra salen de las checadas.",

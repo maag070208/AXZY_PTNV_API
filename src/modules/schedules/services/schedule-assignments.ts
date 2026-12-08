@@ -16,11 +16,11 @@ export interface LoadedSchedules {
 export type ResolvedSchedule = WorkdaySchedule & { id: string | null };
 
 /** Estado del día del rol semanal (`ScheduleRosterEntry.dayType`). */
-export const DAY_TYPES = ["SHIFT", "REST", "VACATION", "PERMISSION", "SICK", "ABSENT"] as const;
+export const DAY_TYPES = ["SHIFT", "REST", "VACATION", "PERMISSION_PAID", "PERMISSION_UNPAID", "SICK", "ABSENT"] as const;
 export type DayType = (typeof DAY_TYPES)[number];
 
 /** Estados justificados: no cuentan como falta ni suman horas programadas. */
-export const JUSTIFIED_DAY_TYPES: readonly DayType[] = ["VACATION", "PERMISSION", "SICK"];
+export const JUSTIFIED_DAY_TYPES: readonly DayType[] = ["VACATION", "PERMISSION_PAID", "PERMISSION_UNPAID", "SICK"];
 
 /** Tolerancias por defecto (las del esquema de `Schedule`) cuando el descanso no tiene horario base. */
 const REST_DEFAULTS = { entryToleranceMin: 10, exitToleranceMin: 10, mealBreakMin: 0, minOvertimeMin: 60 };

@@ -70,9 +70,13 @@ test.describe("resolveCell", () => {
   test("códigos de estado", () => {
     expect(resolveCell("Descanso", schedules, DAY)).toEqual({ kind: "DAY_TYPE", dayType: "REST" });
     expect(resolveCell("VACACIONES", schedules, DAY)).toEqual({ kind: "DAY_TYPE", dayType: "VACATION" });
-    expect(resolveCell("permiso", schedules, DAY)).toEqual({ kind: "DAY_TYPE", dayType: "PERMISSION" });
+    expect(resolveCell("permiso con goce", schedules, DAY)).toEqual({ kind: "DAY_TYPE", dayType: "PERMISSION_PAID" });
+    expect(resolveCell("Permiso sin goce", schedules, DAY)).toEqual({ kind: "DAY_TYPE", dayType: "PERMISSION_UNPAID" });
     expect(resolveCell("incapacidad", schedules, DAY)).toEqual({ kind: "DAY_TYPE", dayType: "SICK" });
     expect(resolveCell("FALTA", schedules, DAY)).toEqual({ kind: "DAY_TYPE", dayType: "ABSENT" });
+  });
+  test("PERMISO a secas se toma como con goce y avisa", () => {
+    expect(resolveCell("PERMISO", schedules, DAY)).toEqual({ kind: "DAY_TYPE", dayType: "PERMISSION_PAID", assumedPaid: true });
   });
   test("horas que coinciden con un horario único", () => {
     expect(resolveCell("7AM-3PM", schedules, DAY)).toMatchObject({ kind: "SHIFT", scheduleId: "m" });
@@ -174,5 +178,58 @@ test.describe("plan", () => {
     expect(p.rows[0].cells[1]).toMatchObject({ action: "ERROR", error: { code: "SCHEDULE_AMBIGUOUS" } });
     expect(p.rows[1].valid).toBe(true);
     expect(p.summary).toMatchObject({ validRows: 1, errorRows: 1, errorCells: 1, changedCells: 1 });
+  });
+
+  test("PERMISO a secas: aviso en la vista previa", () => {
+    const p = plan([row(2, "101", ["PERMISO", "Permiso sin goce"])], ctx());
+    expect(p.rows[0].cells[0]).toMatchObject({ dayType: "PERMISSION_PAID", warning: "PERMISSION_ASSUMED_PAID" });
+    expect(p.rows[0].cells[1]).toMatchObject({ dayType: "PERMISSION_UNPAID", warning: null });
+    expect(p.summary.warningCells).toBe(1);
+  });
+
+  test("fuera de alcance no revela el rol de la otra área", () => {
+    const c = ctx((d) => d === "rec");
+    c.current.set("u2|2026-12-03", { dayType: "VACATION", scheduleName: null, note: "secreto" });
+    const p = plan([row(2, "202", ["7AM-3PM"])], c);
+    expect(p.rows[0].rowError?.code).toBe("OUT_OF_SCOPE");
+    expect(p.rows[0].cells[0].before).toBeNull();
+    expect(p.rows[0].departmentName).toBeNull();
+  });
+
+  test("idempotencia: resubir el mismo archivo no cambia nada ni duplica (userId,fecha)", () => {
+    const c = ctx();
+    const file = [
+      row(2, "101", ["7AM-3PM", "Vacaciones", "Descanso"], "1 Hra extra"),
+      row(3, "202", ["11PM-7AM"]),
+    ];
+    // Simula el upsert por (userId, fecha): una sola entrada por llave.
+    const store = new Map(c.current);
+    const apply = () => {
+      const p = plan(file, { ...c, current: new Map(store) });
+      for (const r of p.rows) {
+        if (!r.valid || !r.userId) continue;
+        for (const cell of r.cells) {
+          if (cell.action === "SET" && cell.after) {
+            store.set(`${r.userId}|${cell.date}`, { ...cell.after, note: null });
+          }
+        }
+      }
+      return p;
+    };
+    const first = apply();
+    const keysAfterFirst = [...store.keys()].sort();
+    const second = apply();
+    expect(first.summary.changedCells).toBeGreaterThan(0);
+    expect(second.summary.changedCells).toBe(0);
+    expect(second.summary.unchangedCells).toBe(first.summary.changedCells + first.summary.unchangedCells);
+    expect([...store.keys()].sort()).toEqual(keysAfterFirst);
+  });
+
+  test("archivo corregido: la fila que fallaba se escribe y las demás quedan igual", () => {
+    const bad = plan([row(2, "101", ["7AM-3PM", "9AM-5PM"])], ctx());
+    expect(bad.rows[0].valid).toBe(false);
+    const fixed = plan([row(2, "101", ["7AM-3PM", "Descanso"])], ctx());
+    expect(fixed.rows[0].valid).toBe(true);
+    expect(fixed.rows[0].cells[0].unchanged).toBe(true);
   });
 });

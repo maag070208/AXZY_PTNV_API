@@ -19,7 +19,9 @@ const MS_PER_DAY = 86_400_000;
  * - `REST` descanso · `NO_SCHEDULE` sin horario y sin checar
  * - `UNLINKED` sin vínculo al reloj (no hay forma de saber)
  */
-export type TodayStatus = "PRESENT" | "LATE" | "NOT_ARRIVED" | "NOT_YET" | "REST" | "NO_SCHEDULE" | "UNLINKED";
+const JUSTIFIED_TODAY = new Set<string>(["VACATION", "PERMISSION_PAID", "PERMISSION_UNPAID", "SICK"]);
+
+export type TodayStatus = "PRESENT" | "LATE" | "NOT_ARRIVED" | "NOT_YET" | "REST" | "NO_SCHEDULE" | "UNLINKED" | "VACATION" | "PERMISSION_PAID" | "PERMISSION_UNPAID" | "SICK";
 
 export interface TodayRow {
   userId: string;
@@ -152,7 +154,10 @@ export class PeopleDashboardService {
         const sessions = day?.sessions ?? [];
         const last = sessions[sessions.length - 1];
         let status: TodayStatus;
-        if (!r.linked) status = "UNLINKED";
+        const justified = day && JUSTIFIED_TODAY.has(day.status) && sessions.length === 0;
+        // El estado del rol (vacaciones, permiso, incapacidad) se muestra tal cual, vinculado o no.
+        if (justified) status = day.status as TodayStatus;
+        else if (!r.linked) status = "UNLINKED";
         else if (sessions.length > 0) status = (day?.lateMin ?? 0) > 0 ? "LATE" : "PRESENT";
         else if (day?.status === "REST") status = "REST";
         else if (!day?.scheduledStartAt) status = "NO_SCHEDULE";
@@ -174,7 +179,7 @@ export class PeopleDashboardService {
       });
 
     const counts = Object.fromEntries(
-      (["PRESENT", "LATE", "NOT_ARRIVED", "NOT_YET", "REST", "NO_SCHEDULE", "UNLINKED"] as TodayStatus[]).map((s) => [
+      (["PRESENT", "LATE", "NOT_ARRIVED", "NOT_YET", "REST", "NO_SCHEDULE", "UNLINKED", "VACATION", "PERMISSION_PAID", "PERMISSION_UNPAID", "SICK"] as TodayStatus[]).map((s) => [
         s,
         rows.filter((r) => r.status === s).length,
       ])

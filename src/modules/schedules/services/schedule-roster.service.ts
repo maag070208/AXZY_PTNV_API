@@ -14,6 +14,9 @@ import { loadScheduleAssignments, scheduleOn, type DayType } from "./schedule-as
 import { dateKeyOf, toUtcDate, weekdayOf } from "./workday-rules";
 import type { RosterCopyWeekInput, RosterQueryInput, RosterSaveInput } from "../models/dto/schedule.dto";
 
+/** Estados que otras áreas no deben ver (se devuelven como UNAVAILABLE). */
+const PRIVATE_DAY_TYPES = new Set<DayType>(["VACATION", "PERMISSION_PAID", "PERMISSION_UNPAID", "SICK", "ABSENT"]);
+
 type SysConfigReader = (key: string) => Promise<string | null>;
 
 const addDays = (dayKey: string, days: number) => {
@@ -121,16 +124,35 @@ export class ScheduleRosterService {
       { start: toUtcDate(days[0]), end: toUtcDate(addDays(days[6], 1)) }
     );
 
+    // Privacidad: de las personas fuera del alcance de `schedules.manage` solo se ven turno y descanso.
+    const manageScope = actor ? scopeOf(actor, "schedules.manage") : "ALL";
+    const manageable = (departmentId: string | null) =>
+      !actor || withinScope(actor, manageScope, { departmentId });
+
     return {
       days,
       closed: closure !== null && closure.reopenedAt === null,
       people: people.map((person) => {
+        const editable = manageable(person.department?.id ?? null);
         let baseScheduleName: string | null = null;
         const cells = days.map((date) => {
           const entry = loaded.roster.find((r) => r.userId === person.id && dateKeyOf(r.date) === date);
           const base = scheduleOn({ assignments: loaded.assignments, roster: [] }, person.id, date);
           baseScheduleName = base?.name ?? baseScheduleName;
           const schedule = entry ? entry.schedule : base;
+          if (!editable && entry && PRIVATE_DAY_TYPES.has(entry.dayType as DayType)) {
+            return {
+              date,
+              source: "ROSTER" as const,
+              scheduleId: null,
+              scheduleName: null,
+              restDay: false,
+              dayType: "UNAVAILABLE" as const,
+              note: null,
+              startTime: null,
+              endTime: null,
+            };
+          }
           if ((entry && entry.dayType !== "SHIFT") || !schedule) {
             // Descanso del rol, o sin horario base (NONE).
             return {
@@ -140,7 +162,7 @@ export class ScheduleRosterService {
               scheduleName: null,
               restDay: entry ? entry.dayType === "REST" : false,
               dayType: entry ? (entry.dayType as DayType) : null,
-              note: entry?.note ?? null,
+              note: editable ? (entry?.note ?? null) : null,
               startTime: null,
               endTime: null,
             };
@@ -154,7 +176,7 @@ export class ScheduleRosterService {
             scheduleName: schedule.name,
             restDay: rest,
             dayType: entry ? (entry.dayType as DayType) : null,
-            note: entry?.note ?? null,
+            note: editable ? (entry?.note ?? null) : null,
             startTime: rest ? null : day.startTime,
             endTime: rest ? null : day.endTime,
           };
@@ -166,7 +188,9 @@ export class ScheduleRosterService {
           departmentId: person.department?.id ?? null,
           departmentName: person.department?.name ?? null,
           baseScheduleName,
-          weekNote: weekNoteOf.get(person.id) ?? null,
+          weekNote: editable ? (weekNoteOf.get(person.id) ?? null) : null,
+          /** ¿Cae dentro del alcance de `schedules.manage` de quien consulta? (si no, solo lectura) */
+          editable,
           cells,
         };
       }),

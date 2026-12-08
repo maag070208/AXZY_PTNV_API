@@ -87,7 +87,7 @@ export interface ScheduleOvertimeSummary {
  * - `ABSENCE` falta: día laboral pasado sin checadas
  * - `INCOMPLETE` checada sin pareja (entrada sin salida o salida sin entrada)
  * - `REST` descanso · `REST_WORKED` descanso trabajado
- * - `VACATION` · `PERMISSION` · `SICK` justificados por el rol semanal (no son falta ni suman horas)
+ * - `VACATION` · `PERMISSION_PAID` · `PERMISSION_UNPAID` · `SICK` justificados por el rol semanal (no son falta ni suman horas)
  * - `NO_INFO` sin información: sin vínculo al reloj, o hoy todavía sin checadas
  * - `FUTURE` día que aún no llega
  */
@@ -99,7 +99,8 @@ export type WeeklyAttendanceDayStatus =
   | "REST"
   | "REST_WORKED"
   | "VACATION"
-  | "PERMISSION"
+  | "PERMISSION_PAID"
+  | "PERMISSION_UNPAID"
   | "SICK"
   | "NO_INFO"
   | "FUTURE";
@@ -142,7 +143,8 @@ export interface WeeklyAttendanceTotals {
   incompleteDays: number;
   /** Días justificados por el rol semanal. */
   vacationDays: number;
-  permissionDays: number;
+  permissionPaidDays: number;
+  permissionUnpaidDays: number;
   sickDays: number;
   /** Días con trabajo (normal, con extra, incompleto o descanso trabajado). */
   workedDays: number;
@@ -188,7 +190,17 @@ export type AttendanceSource = "TIME_CLOCK" | "ACCESS";
  * - `REST` descanso sin registros · `PENDING` día futuro, o de hoy antes de su entrada
  * - `NO_INFO` sin registros y sin horario (no se sabe si le tocaba)
  */
-export type AttendanceDayStatus = "ATTENDED" | "LATE" | "ABSENCE" | "REST" | "PENDING" | "NO_INFO";
+export type AttendanceDayStatus =
+  | "ATTENDED"
+  | "LATE"
+  | "ABSENCE"
+  | "REST"
+  | "PENDING"
+  | "NO_INFO"
+  | "VACATION"
+  | "PERMISSION_PAID"
+  | "PERMISSION_UNPAID"
+  | "SICK";
 
 /** Incidencia del emparejamiento que deja el día incompleto. */
 export type AttendanceDayIncident = "ENTRY_WITHOUT_EXIT" | "EXIT_WITHOUT_ENTRY";

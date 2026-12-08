@@ -51,7 +51,8 @@ const WORKED_STATUSES = new Set<WeeklyAttendanceDayStatus>(["WORKED", "OVERTIME"
 /** Estado del rol semanal → estado justificado del reporte. */
 const JUSTIFIED_STATUS: Partial<Record<DayType, WeeklyAttendanceDayStatus>> = {
   VACATION: "VACATION",
-  PERMISSION: "PERMISSION",
+  PERMISSION_PAID: "PERMISSION_PAID",
+  PERMISSION_UNPAID: "PERMISSION_UNPAID",
   SICK: "SICK",
 };
 
@@ -66,7 +67,8 @@ const emptyTotals = (): WeeklyAttendanceTotals => ({
   absences: 0,
   incompleteDays: 0,
   vacationDays: 0,
-  permissionDays: 0,
+  permissionPaidDays: 0,
+  permissionUnpaidDays: 0,
   sickDays: 0,
   workedDays: 0,
 });
@@ -197,7 +199,8 @@ export class WeeklyAttendanceService {
 
         const counts = status !== "FUTURE" && status !== "NO_INFO";
         if (status === "VACATION") totals.vacationDays += 1;
-        if (status === "PERMISSION") totals.permissionDays += 1;
+        if (status === "PERMISSION_PAID") totals.permissionPaidDays += 1;
+        if (status === "PERMISSION_UNPAID") totals.permissionUnpaidDays += 1;
         if (status === "SICK") totals.sickDays += 1;
         if (counts) {
           totals.workedMin += workday.workedMin;

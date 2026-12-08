@@ -1124,7 +1124,7 @@ model ScheduleRosterEntry {
   schedule   Schedule? @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
   /// Derivado de `dayType === "REST"`; la fuente de verdad es `dayType`.
   restDay    Boolean   @default(false)
-  /// SHIFT | REST | VACATION | PERMISSION | SICK | ABSENT. Solo SHIFT lleva `scheduleId`.
+  /// SHIFT | REST | VACATION | PERMISSION_PAID | PERMISSION_UNPAID | SICK | ABSENT. Solo SHIFT lleva `scheduleId`.
   dayType    String    @default("SHIFT")
   note       String?   @db.VarChar(300)
 

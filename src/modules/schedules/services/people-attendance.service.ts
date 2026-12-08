@@ -157,10 +157,8 @@ export class PeopleAttendanceService {
         date,
         // Vacaciones/permiso/incapacidad llegan como descanso sintetizado (no son falta);
         // la falta explícita del rol sí lo es aunque no haya horario.
-        status:
-          sessions.length === 0 && date <= at.today && dayTypeOn(assignments, person.id, date) === "ABSENT"
-            ? "ABSENCE"
-            : dayStatus(date, sessions.length > 0, workday, schedule, at),
+        status: this.rosterStatus(person.id, date, sessions.length > 0, assignments, at.today) ??
+          dayStatus(date, sessions.length > 0, workday, schedule, at),
         entryAt: entries[0] ?? null,
         // Mientras sigue en sitio no hay salida que mostrar.
         exitAt: onSite ? null : exits[exits.length - 1] ?? null,
@@ -197,6 +195,23 @@ export class PeopleAttendanceService {
         incompleteDays: count((d) => d.incompleteSequence === true),
       }),
     };
+  }
+
+  /**
+   * Estado explícito del rol sin checadas: vacaciones, permisos e incapacidad
+   * (no son falta) y la falta explícita. `null` = lo decide el horario.
+   */
+  private rosterStatus(
+    userId: string,
+    date: string,
+    hasSessions: boolean,
+    assignments: LoadedSchedules,
+    today: string
+  ): AttendanceDayStatus | null {
+    if (hasSessions) return null;
+    const type = dayTypeOn(assignments, userId, date);
+    if (type === "VACATION" || type === "PERMISSION_PAID" || type === "PERMISSION_UNPAID" || type === "SICK") return type;
+    return type === "ABSENT" && date <= today ? "ABSENCE" : null;
   }
 
   /** Línea de tiempo del día (solo cuando la fuente la trae: el reloj checador). */
