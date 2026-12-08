@@ -36,6 +36,10 @@ const quotationSelect = {
   updatedAt: true,
   requester: { select: { name: true } },
   department: { select: { name: true } },
+  items: {
+    orderBy: { position: "asc" as const },
+    select: { id: true, position: true, product: true, quantity: true, unit: true, notes: true },
+  },
   options: {
     orderBy: { totalPrice: "asc" as const },
     select: {
@@ -119,9 +123,19 @@ export class MuelleQuotationsService {
           folio: quotationFolioOf(count + 1),
           requesterId: actor.id,
           departmentId,
-          product: input.product,
-          quantity: input.quantity,
-          unit: input.unit,
+          // Compatibilidad: product/quantity/unit guardan el primer renglón.
+          product: input.items[0].product,
+          quantity: input.items[0].quantity,
+          unit: input.items[0].unit,
+          items: {
+            create: input.items.map((item, position) => ({
+              position,
+              product: item.product,
+              quantity: item.quantity,
+              unit: item.unit,
+              notes: item.notes?.trim() || null,
+            })),
+          },
           neededBy: input.neededBy ? new Date(`${input.neededBy}T12:00:00`) : null,
           details: input.details?.trim() || null,
           suggestedSupplier: input.suggestedSupplier?.trim() || null,
@@ -260,7 +274,17 @@ export class MuelleQuotationsService {
       requesterName: row.requester.name,
       departmentId: row.departmentId,
       departmentName: row.department.name,
-      product: row.product,
+      // Resumen para listas: primer producto (el detalle completo va en `items`).
+      product: row.items[0]?.product ?? row.product,
+      itemsCount: row.items.length || 1,
+      items: row.items.map((item) => ({
+        id: item.id,
+        position: item.position,
+        product: item.product,
+        quantity: decimalToNumber(item.quantity),
+        unit: item.unit,
+        notes: item.notes,
+      })),
       quantity: decimalToNumber(row.quantity),
       unit: row.unit,
       neededBy: row.neededBy,

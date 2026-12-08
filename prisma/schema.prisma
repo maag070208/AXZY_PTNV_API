@@ -3527,9 +3527,13 @@ model MuelleQuotation {
   requester         User                    @relation("MuelleQuotationRequester", fields: [requesterId], references: [id])
   departmentId      String
   department        Department              @relation(fields: [departmentId], references: [id])
+  /// Compatibilidad: copia del PRIMER renglón. La fuente de verdad es `items`.
   product           String                  @db.VarChar(200)
+  /// Compatibilidad: copia del PRIMER renglón (ver `items`).
   quantity          Decimal                 @db.Decimal(12, 3)
+  /// Compatibilidad: copia del PRIMER renglón (ver `items`).
   unit              String                  @db.VarChar(30)
+  items             MuelleQuotationItem[]
   neededBy          DateTime?               @db.Date
   details           String?                 @db.VarChar(2000)
   suggestedSupplier String?                 @db.VarChar(120)
@@ -3546,6 +3550,21 @@ model MuelleQuotation {
   @@index([departmentId, status])
   @@index([requesterId])
   @@map("muelle_quotations")
+}
+
+/// Renglón (producto) de una solicitud de cotización.
+model MuelleQuotationItem {
+  id          String          @id @default(uuid())
+  quotationId String
+  quotation   MuelleQuotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  position    Int
+  product     String          @db.VarChar(200)
+  quantity    Decimal         @db.Decimal(12, 3)
+  unit        String          @db.VarChar(30)
+  notes       String?         @db.VarChar(300)
+
+  @@index([quotationId])
+  @@map("muelle_quotation_items")
 }
 
 /// Opción de proveedor cotizada por Compras.

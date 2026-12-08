@@ -84,10 +84,15 @@ const isoDate = z
   .regex(/^\d{4}-\d{2}-\d{2}$/)
   .refine((value) => !Number.isNaN(Date.parse(`${value}T12:00:00`)), { message: "INVALID_DATE" });
 
-export const MuelleQuotationCreateDto = z.object({
+export const MuelleQuotationItemDto = z.object({
   product: z.string().trim().min(1).max(200),
   quantity: z.coerce.number().positive().max(1_000_000),
   unit: z.string().trim().min(1).max(30),
+  notes: z.string().trim().max(300).nullish(),
+});
+
+export const MuelleQuotationCreateDto = z.object({
+  items: z.array(MuelleQuotationItemDto).min(1).max(50),
   neededBy: isoDate.nullish(),
   details: z.string().trim().max(2000).nullish(),
   suggestedSupplier: z.string().trim().max(120).nullish(),
