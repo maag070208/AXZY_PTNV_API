@@ -15,6 +15,7 @@ import {
   TicketCreateSchema,
   TicketUpdateSchema,
 } from "../models/dto/ticket.dto";
+import { contentDisposition } from "@core/utils/contentDisposition";
 
 export class TicketController {
   constructor(
@@ -144,7 +145,7 @@ export class TicketController {
       this.actor(req)
     );
     res.setHeader("Content-Type", file.mimeType);
-    res.setHeader("Content-Disposition", `inline; filename="${file.originalName.replace(/"/g, "")}"`);
+    res.setHeader("Content-Disposition", contentDisposition("inline", file.originalName));
     res.send(file.body);
   };
 
@@ -176,7 +177,7 @@ export class TicketController {
       req.params.assignmentId
     );
     res.setHeader("Content-Type", file.mimeType);
-    res.setHeader("Content-Disposition", `inline; filename="${file.originalName.replace(/"/g, "")}"`);
+    res.setHeader("Content-Disposition", contentDisposition("inline", file.originalName));
     res.send(file.body);
   };
 

@@ -22,6 +22,7 @@ import { HrCatalogService } from "../services/hr-catalog.service";
 import { DisciplinaryReportService } from "../services/disciplinary-report.service";
 import type { EmployeeRecordsService } from "../services/employee-records.service";
 import { NotifyMissingRecordsDto } from "../models/dto/hr.dto";
+import { contentDisposition } from "@core/utils/contentDisposition";
 
 export class PersonalController {
   constructor(
@@ -98,7 +99,7 @@ export class PersonalController {
   downloadDocument = async (req: Request, res: Response) => {
     const file = await this.documents.downloadDocument(req.params.id, req.params.docId);
     res.setHeader("Content-Type", file.mimeType);
-    res.setHeader("Content-Disposition", `inline; filename="${file.originalName.replace(/"/g, "")}"`);
+    res.setHeader("Content-Disposition", contentDisposition("inline", file.originalName));
     res.send(file.body);
   };
 

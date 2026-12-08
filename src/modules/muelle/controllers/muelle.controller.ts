@@ -23,6 +23,7 @@ import { MuelleManualsService } from "../services/muelle-manuals.service";
 import { MuelleOrdersService } from "../services/muelle-orders.service";
 import { MuelleQuotationsService } from "../services/muelle-quotations.service";
 import { MuelleRolesService } from "../services/muelle-roles.service";
+import { contentDisposition } from "@core/utils/contentDisposition";
 
 const OPEN_VIEWS = ["mine", "to_sign", "all"] as const;
 const QUOTATION_VIEWS = ["mine", "to_attend", "all"] as const;
@@ -37,9 +38,8 @@ const sendFile = (
   res: Response,
   file: { buffer: Buffer; fileName: string; mimeType: string | null }
 ) => {
-  const safe = file.fileName.replace(/["\r\n]/g, "_");
   res.setHeader("Content-Type", file.mimeType || "application/octet-stream");
-  res.setHeader("Content-Disposition", `attachment; filename="${safe}"`);
+  res.setHeader("Content-Disposition", contentDisposition("attachment", file.fileName));
   res.setHeader("Content-Length", file.buffer.length);
   res.send(file.buffer);
 };
