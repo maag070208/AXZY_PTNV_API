@@ -146,6 +146,7 @@ export const en: Messages = {
     DUPLICATE_RECORD: "A record with that data already exists (duplicate)",
     DUPLICATE_SCOPE: "Duplicate scope: {{scope}}",
     EMAIL_ALREADY_SENT: "The email was already sent",
+    INVALID_BEFORE_DATE: "The cutoff date is not valid",
     EMAIL_LOG_NOT_FOUND: "Email log entry not found",
     EMAIL_TAKEN: "A user with that email already exists",
     EMPLOYEES_CANNOT_ASSIGN_TASKS: "Employees cannot assign tasks to other employees",
@@ -895,6 +896,12 @@ export const en: Messages = {
       reasonTitle: "Deactivation reason",
       cardTitle: "Deactivation details",
       hint: "If you think this is a mistake, contact the administrator to reactivate your account.",
+    },
+    test: {
+      subject: "[Puerto Nuevo] Test email",
+      title: "Test email",
+      preview: "If you received this email, system delivery works.",
+      body: "Test sent by {{actor}} on {{date}}. No action needed.",
     },
     deactivatedAdmin: {
       subject: "[Puerto Nuevo] {{name}} was deactivated by {{actor}}",

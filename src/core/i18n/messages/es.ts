@@ -144,6 +144,7 @@ export const es = {
     DUPLICATE_RECORD: "Ya existe un registro con esos datos (duplicado)",
     DUPLICATE_SCOPE: "Alcance duplicado: {{scope}}",
     EMAIL_ALREADY_SENT: "El correo ya fue enviado",
+    INVALID_BEFORE_DATE: "La fecha límite no es válida",
     EMAIL_LOG_NOT_FOUND: "Registro de correo no encontrado",
     EMAIL_TAKEN: "Ya existe un usuario con ese correo",
     EMPLOYEES_CANNOT_ASSIGN_TASKS: "Los empleados no pueden asignar tareas a otros empleados",
@@ -898,6 +899,12 @@ export const es = {
       reasonTitle: "Motivo de la baja",
       cardTitle: "Datos de la baja",
       hint: "Si consideras que se trata de un error, contacta al administrador para reactivar tu cuenta.",
+    },
+    test: {
+      subject: "[Puerto Nuevo] Correo de prueba",
+      title: "Correo de prueba",
+      preview: "Si recibiste este correo, el envío del sistema funciona.",
+      body: "Prueba enviada por {{actor}} el {{date}}. No necesitas hacer nada.",
     },
     deactivatedAdmin: {
       subject: "[Puerto Nuevo] {{name}} fue dado de baja por {{actor}}",

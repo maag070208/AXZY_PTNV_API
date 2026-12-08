@@ -3,6 +3,12 @@ import type * as nodemailer from "nodemailer";
 import { LOGO_PUERTO_NUEVO_BASE64 } from "@core/assets/logoPuertoNuevo";
 import { env } from "@core/config/env.config";
 import { EMAIL_LOGO_CID } from "@core/services/email-templates";
+import {
+  noProviderFailure,
+  resendFailure,
+  smtpFailure,
+  type DeliveryResult,
+} from "@core/services/mail-errors";
 import type { SysConfigService } from "@modules/config/services/sys-config.service";
 
 /**
@@ -65,17 +71,15 @@ const getResend = (): Resend | null => {
   return resendClient;
 };
 
-const isDryRun = (): boolean => {
-  if (env.EMAIL_DRY_RUN === true) return true;
-  // Dry-run si no hay ningún proveedor configurado.
-  const hasResend = !!env.RESEND_API_KEY;
-  const hasSmtp = !!env.SMTP_HOST && !!env.SMTP_USER && !!env.SMTP_PASS;
-  return !hasResend && !hasSmtp;
-};
+const hasSmtpConfig = (): boolean => !!env.SMTP_HOST && !!env.SMTP_USER && !!env.SMTP_PASS;
+
+/** ¿Hay al menos un proveedor real (Resend o SMTP) o dry-run explícito? */
+export const hasMailProvider = (): boolean =>
+  env.EMAIL_DRY_RUN === true || !!env.RESEND_API_KEY || hasSmtpConfig();
 
 const getTransporter = (): nodemailer.Transporter | null => {
   if (transporter) return transporter;
-  if (isDryRun()) return null;
+  if (!hasSmtpConfig()) return null;
   // Import dinámico para evitar coste en arranque si no se usa.
   if (!nodemailerModule) {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -183,7 +187,7 @@ export const isEmailSendingEnabled = async (): Promise<boolean> => {
  * Solo lo invoca el worker de la cola (`@core/services/email-queue`); los
  * triggers jamás llaman a esto dentro del request — encolan en `email_logs`.
  */
-export const sendEmail = async (input: {
+export const deliverEmail = async (input: {
   to: string | string[];
   subject: string;
   html: string;
@@ -196,7 +200,7 @@ export const sendEmail = async (input: {
    * de admins internamente para mandar un correo por destinatario.
    */
   skipStakeholders?: boolean;
-}): Promise<boolean> => {
+}): Promise<DeliveryResult> => {
   const initialRecipients = Array.isArray(input.to) ? input.to : [input.to];
   const attachments = [logoAttachment(), ...(input.attachments ?? [])];
   // Union con los destinatarios CC configurados en EMAIL_NOTIFICATION_RECIPIENTS
@@ -210,15 +214,21 @@ export const sendEmail = async (input: {
 
   const dryRun = env.EMAIL_DRY_RUN === true;
   const resend = getResend();
-  const tx = !dryRun && !resend ? getTransporter() : null;
+  // SMTP también existe como fallback cuando Resend está configurado y falla.
+  const tx = !dryRun ? getTransporter() : null;
 
   if (dryRun) {
     // eslint-disable-next-line no-console
     console.info(
       `[mail:dry-run] to=${recipients.join(",")} subject="${input.subject}"`
     );
-    return true;
+    return { ok: true };
   }
+
+  if (!resend && !tx) return noProviderFailure();
+
+  // Último error de Resend: si SMTP también falla, se reportan ambos.
+  let resendReason: string | null = null;
 
   if (resend) {
     try {
@@ -241,17 +251,21 @@ export const sendEmail = async (input: {
       if (error) {
         // eslint-disable-next-line no-console
         console.error("[mail:resend] error:", error);
-        // Si no hay SMTP fallback configurado, falla definitivamente.
-        if (!tx) return false;
+        const failure = resendFailure(error as { name?: string; message?: string; statusCode?: number });
+        // Sin SMTP de respaldo, falla con el motivo real.
+        if (!tx) return failure;
+        resendReason = failure.reason;
       } else {
         // eslint-disable-next-line no-console
         console.info(`[mail:resend] sent to=${recipients.join(",")}`);
-        return true;
+        return { ok: true };
       }
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error("[mail:resend] exception:", err);
-      if (!tx) return false;
+      const failure = resendFailure({ message: err instanceof Error ? err.message : String(err) });
+      if (!tx) return failure;
+      resendReason = failure.reason;
     }
   }
 
@@ -271,13 +285,22 @@ export const sendEmail = async (input: {
       });
       // eslint-disable-next-line no-console
       console.info(`[mail:smtp] sent to=${recipients.join(",")}`);
-      return true;
+      return { ok: true };
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error("[mail:smtp] send failed:", err);
-      return false;
+      const failure = smtpFailure(err);
+      if (resendReason) {
+        // Falló Resend y también el respaldo: se conserva el motivo de ambos.
+        return { ...failure, reason: `${resendReason} | ${failure.reason}`.slice(0, 500) };
+      }
+      return failure;
     }
   }
 
-  return false;
+  return noProviderFailure();
 };
+
+/** Wrapper booleano de `deliverEmail` para los llamadores que no necesitan el motivo. */
+export const sendEmail = async (input: Parameters<typeof deliverEmail>[0]): Promise<boolean> =>
+  (await deliverEmail(input)).ok;

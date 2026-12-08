@@ -95,7 +95,7 @@ const { router: accessRouter } = createAccessModule({
 
 // Bitácora de envíos de correo (email_logs) para el panel admin: server-side
 // table, retry de fallidos/cancelados y cancelación de pendientes.
-const { router: emailRouter } = createEmailModule();
+const { router: emailRouter } = createEmailModule(auditPort.createLog);
 
 // Horarios: administración de horarios, asignación masiva y horas extra.
 const {

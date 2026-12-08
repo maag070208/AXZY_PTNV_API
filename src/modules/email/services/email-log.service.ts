@@ -1,5 +1,12 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
+import type { AuditLogger } from "@modules/users/services/user.service";
+import { normalizeReason } from "@core/services/mail-errors";
+import { deliverEmail } from "@core/services/mail";
+import { testEmail } from "@core/services/email-templates";
+import { env } from "@core/config/env.config";
+import { currentLanguage, formatDateTime } from "@core/i18n";
+import { z } from "zod";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { paginatedQuery } from "@core/db/table";
 import {
@@ -37,7 +44,10 @@ const VALID_STATUSES: EmailLogStatusValue[] = ["PENDING", "SENT", "FAILED", "CAN
  * `{ data, total }`, con filtros opcionales por status/action/entityId.
  */
 export class EmailLogService {
-  constructor(private readonly db: PrismaClient = prismaClient) {}
+  constructor(
+    private readonly db: PrismaClient = prismaClient,
+    private readonly audit?: AuditLogger
+  ) {}
 
   async table(body: unknown): Promise<ITDataTableResponse<unknown>> {
     const params = parseTableParams(body);
@@ -109,6 +119,90 @@ export class EmailLogService {
       data: { status: "CANCELLED", nextAttemptAt: null },
       select: emailLogSelect,
     });
+  }
+
+  /**
+   * Resumen de correos FALLIDOS agrupados por motivo (`lastError`), top 10 por
+   * cantidad. `total` cuenta todos los FAILED (no solo los del top).
+   */
+  async failedSummary() {
+    const rows = await this.db.emailLog.findMany({
+      where: { status: "FAILED" },
+      select: { to: true, subject: true, lastError: true, updatedAt: true },
+      orderBy: { updatedAt: "desc" },
+    });
+    const groups = new Map<
+      string,
+      { reason: string; count: number; lastAt: Date; sampleSubject: string; sampleTo: string }
+    >();
+    for (const r of rows) {
+      const reason = normalizeReason(r.lastError);
+      const g = groups.get(reason);
+      if (g) {
+        g.count += 1;
+      } else {
+        // Ordenado por updatedAt desc: la primera fila de cada grupo es la más reciente.
+        groups.set(reason, { reason, count: 1, lastAt: r.updatedAt, sampleSubject: r.subject, sampleTo: r.to });
+      }
+    }
+    const reasons = [...groups.values()]
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 10)
+      .map((g) => ({ ...g, lastAt: g.lastAt.toISOString() }));
+    return { total: rows.length, reasons };
+  }
+
+  /**
+   * Borra los correos FALLIDOS (opcionalmente solo los anteriores a `before`).
+   * Nunca toca SENT/PENDING/CANCELLED.
+   */
+  async deleteFailed(before: unknown, actor?: { id: string; name?: string | null }) {
+    let beforeDate: Date | undefined;
+    if (before !== undefined && before !== null && before !== "") {
+      beforeDate = new Date(String(before));
+      if (Number.isNaN(beforeDate.getTime())) throw new HttpError(400, "INVALID_BEFORE_DATE");
+    }
+    const { count } = await this.db.emailLog.deleteMany({
+      where: { status: "FAILED", ...(beforeDate ? { createdAt: { lt: beforeDate } } : {}) },
+    });
+    if (this.audit) {
+      await this.audit({
+        action: "EMAIL_FAILED_DELETED",
+        entityType: "EmailLog",
+        entityId: "failed",
+        userId: actor?.id,
+        userName: actor?.name ?? undefined,
+        metadata: { deleted: count, before: beforeDate?.toISOString() ?? null },
+      } as never);
+    }
+    return { deleted: count };
+  }
+
+  /**
+   * Envía un correo de prueba DIRECTO (sin cola) y devuelve el resultado real
+   * del proveedor, para diagnosticar la configuración desde Catálogos.
+   */
+  async sendTest(
+    input: unknown,
+    actor?: { id?: string; name?: string | null }
+  ): Promise<{ ok: boolean; dryRun: boolean; reason?: string }> {
+    const { to } = z.object({ to: z.string().trim().email() }).parse(input);
+    const lng = currentLanguage();
+    const email = testEmail({ language: lng, actor: actor?.name ?? "—", date: formatDateTime(new Date(), lng) });
+    const result = await deliverEmail({ to, ...email, skipStakeholders: true });
+    if (this.audit) {
+      await this.audit({
+        action: "EMAIL_TEST_SENT",
+        entityType: "EmailLog",
+        entityId: "test",
+        userId: actor?.id,
+        userName: actor?.name ?? undefined,
+        metadata: { to, ok: result.ok, reason: result.ok ? null : result.reason },
+      } as never);
+    }
+    return result.ok
+      ? { ok: true, dryRun: env.EMAIL_DRY_RUN === true }
+      : { ok: false, dryRun: false, reason: result.reason };
   }
 }
 

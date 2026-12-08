@@ -595,3 +595,20 @@ export const rosterAlertEmail = (input: RosterAlertEmailInput): EmailContent => 
   };
 };
 
+
+export interface TestEmailInput {
+  language: Language;
+  actor: string;
+  date: string;
+}
+
+/** Correo de prueba que el ADMIN manda desde Catálogos → Notificaciones. */
+export const testEmail = ({ language: lng, actor, date }: TestEmailInput): EmailContent => ({
+  subject: t("emails.test.subject", {}, lng),
+  html: layoutEmail({
+    language: lng,
+    title: t("emails.test.title", {}, lng),
+    preview: t("emails.test.preview", {}, lng),
+    content: card({ content: paragraph(escapeHtml(t("emails.test.body", { actor, date }, lng)), "0") }),
+  }),
+});

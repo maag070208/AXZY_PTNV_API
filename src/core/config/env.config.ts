@@ -44,6 +44,8 @@ export const env = {
   EMAIL_QUEUE_CONCURRENCY: parseInt(process.env.EMAIL_QUEUE_CONCURRENCY ?? "5", 10),
   EMAIL_QUEUE_MAX_ATTEMPTS: parseInt(process.env.EMAIL_QUEUE_MAX_ATTEMPTS ?? "5", 10),
   EMAIL_QUEUE_RETRY_BASE_MS: parseInt(process.env.EMAIL_QUEUE_RETRY_BASE_MS ?? "1000", 10),
+  // Separación mínima entre envíos vía Resend (límite por defecto 2 req/s → 550 ms).
+  EMAIL_QUEUE_MIN_INTERVAL_MS: parseInt(process.env.EMAIL_QUEUE_MIN_INTERVAL_MS ?? "550", 10),
 
   // SMTP (nodemailer). Si no se configuran, el mail entra en dry-run.
   SMTP_HOST: process.env.SMTP_HOST,

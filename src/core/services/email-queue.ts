@@ -2,11 +2,18 @@ import type { EmailLog } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { env } from "@core/config/env.config";
 import {
+  deliverEmail,
   getNotificationRecipients,
+  hasMailProvider,
   isEmailSendingEnabled,
-  sendEmail,
   type EmailAttachment,
 } from "@core/services/mail";
+import {
+  attachmentFailure,
+  noProviderFailure,
+  truncateReason,
+  type DeliveryResult,
+} from "@core/services/mail-errors";
 import { downloadObject } from "@core/services/storage";
 
 /**
@@ -42,8 +49,25 @@ export interface EnqueueEmailInput {
   entityId?: string;
 }
 
-const serializeTo = (to: string | string[]): string =>
-  Array.isArray(to) ? to.join(", ") : to;
+const serializeTo = (to: string[]): string => to.join(", ");
+
+const splitTo = (to: string | string[]): string[] =>
+  (Array.isArray(to) ? to : to.split(","))
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+// Dominios reservados (RFC 2606/6761): nunca son buzones reales. Los usan los
+// datos de prueba (E2E) y Resend los rechaza con 422; no se intentan.
+const isReservedAddress = (address: string): boolean => {
+  const domain = address.slice(address.lastIndexOf("@") + 1).toLowerCase();
+  return (
+    /^example\.(com|org|net)$/.test(domain) ||
+    /(^|\.)(test|invalid|localhost|example)$/.test(domain)
+  );
+};
+
+const deliverableTo = (to: string | string[]): string[] =>
+  splitTo(to).filter((address) => !isReservedAddress(address));
 
 /**
  * Encola un correo: INSERT a `email_logs` (PENDING). Nunca lanza ante fallos
@@ -56,17 +80,23 @@ const serializeTo = (to: string | string[]): string =>
  */
 export const enqueueEmail = async (input: EnqueueEmailInput): Promise<boolean> => {
   if (!(await isEmailSendingEnabled())) return true;
+  const to = deliverableTo(input.to);
+  if (to.length === 0) return true;
+  // Sin proveedor configurado no tiene caso dejarlo PENDING (se acumularía y se
+  // dispararía de golpe al configurarlo): queda FAILED con el motivo visible.
+  const noProvider = !hasMailProvider();
   try {
     await prismaClient.emailLog.create({
       data: {
-        to: serializeTo(input.to),
+        to: serializeTo(to),
         subject: input.subject,
         html: input.html,
         attachments: input.attachments?.length ? (input.attachments as unknown as object) : undefined,
         action: input.action,
         entityType: input.entityType,
         entityId: input.entityId,
-        status: "PENDING",
+        status: noProvider ? "FAILED" : "PENDING",
+        ...(noProvider ? { lastError: noProviderFailure().reason } : {}),
       },
     });
     return true;
@@ -112,6 +142,12 @@ const backoffMs = (attempts: number): number => {
   return Math.min(base * 2 ** (attempts - 1), 15 * 60 * 1000);
 };
 
+class AttachmentError extends Error {
+  constructor(public readonly failure: Extract<DeliveryResult, { ok: false }>) {
+    super(failure.reason);
+  }
+}
+
 const loadAttachments = async (
   raw: EmailLog["attachments"]
 ): Promise<EmailAttachment[] | undefined> => {
@@ -125,48 +161,105 @@ const loadAttachments = async (
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error(`[email-queue] download attachment ${a.storageKey} failed:`, err);
-      throw err;
+      throw new AttachmentError(attachmentFailure(a.storageKey, err));
     }
     out.push({ filename: a.originalName, content: body, contentType: a.contentType });
   }
   return out;
 };
 
+/** Espera mínima tras un rate limit, y pausa global del worker hasta entonces. */
+const RATE_LIMIT_MIN_WAIT_MS = 5_000;
+let pausedUntil = 0;
+
+/**
+ * Espaciador de envíos vía Resend (límite por defecto: 2 req/s). Serializa el
+ * paso por el proveedor y deja al menos `EMAIL_QUEUE_MIN_INTERVAL_MS` entre uno
+ * y el siguiente, sin importar la concurrencia del batch.
+ */
+let sendGate: Promise<void> = Promise.resolve();
+let lastSendAt = 0;
+const throttled = <T,>(fn: () => Promise<T>): Promise<T> => {
+  if (!env.RESEND_API_KEY || env.EMAIL_QUEUE_MIN_INTERVAL_MS <= 0) return fn();
+  const turn = sendGate.then(async () => {
+    const wait = lastSendAt + env.EMAIL_QUEUE_MIN_INTERVAL_MS - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastSendAt = Date.now();
+  });
+  sendGate = turn.catch(() => undefined);
+  return turn.then(fn);
+};
+
 const runRow = async (row: EmailLog): Promise<void> => {
   const attempts = row.attempts + 1;
 
+  const to = deliverableTo(row.to);
+  if (to.length === 0) {
+    await prismaClient.emailLog.update({
+      where: { id: row.id },
+      data: { status: "CANCELLED", lastError: "Destinatario de prueba (dominio reservado)", nextAttemptAt: null },
+    });
+    return;
+  }
+
+  let result: DeliveryResult;
   try {
     const attachments = await loadAttachments(row.attachments);
-    const ok = await sendEmail({
-      to: row.to
-        .split(",")
-        .map((s) => s.trim())
-        .filter((s) => s.length > 0),
-      subject: row.subject,
-      html: row.html,
-      attachments,
-      skipStakeholders: true,
-    });
-    if (!ok) throw new Error("sendEmail returned false");
+    result = await throttled(() =>
+      deliverEmail({
+        to,
+        subject: row.subject,
+        html: row.html,
+        attachments,
+        skipStakeholders: true,
+      })
+    );
+  } catch (err) {
+    result =
+      err instanceof AttachmentError
+        ? err.failure
+        : {
+            ok: false,
+            reason: truncateReason(err instanceof Error ? err.message : String(err)),
+            retryable: true,
+            kind: "other",
+          };
+  }
 
+  if (result.ok) {
     await prismaClient.emailLog.update({
       where: { id: row.id },
       data: { status: "SENT", sentAt: new Date(), lastError: null },
     });
-  } catch (err) {
-    const lastError = err instanceof Error ? err.message : String(err);
-    if (attempts >= env.EMAIL_QUEUE_MAX_ATTEMPTS) {
-      await prismaClient.emailLog.update({
-        where: { id: row.id },
-        data: { status: "FAILED", attempts, lastError, nextAttemptAt: null },
-      });
-    } else {
-      await prismaClient.emailLog.update({
-        where: { id: row.id },
-        data: { status: "PENDING", attempts, lastError, nextAttemptAt: new Date(Date.now() + backoffMs(attempts)) },
-      });
-    }
+    return;
   }
+
+  const lastError = truncateReason(result.reason);
+
+  // Rate limit: se reprograma con backoff SIN gastar un intento y se pausa el worker.
+  if (result.kind === "rate_limit") {
+    const wait = Math.max(RATE_LIMIT_MIN_WAIT_MS, backoffMs(Math.max(1, attempts)));
+    pausedUntil = Date.now() + wait;
+    await prismaClient.emailLog.update({
+      where: { id: row.id },
+      data: { status: "PENDING", lastError, nextAttemptAt: new Date(Date.now() + wait) },
+    });
+    return;
+  }
+
+  // Sin proveedor o error no reintentable: FAILED de inmediato.
+  if (!result.retryable || attempts >= env.EMAIL_QUEUE_MAX_ATTEMPTS) {
+    await prismaClient.emailLog.update({
+      where: { id: row.id },
+      data: { status: "FAILED", attempts, lastError, nextAttemptAt: null },
+    });
+    return;
+  }
+
+  await prismaClient.emailLog.update({
+    where: { id: row.id },
+    data: { status: "PENDING", attempts, lastError, nextAttemptAt: new Date(Date.now() + backoffMs(attempts)) },
+  });
 };
 
 /** Concurrency limitada sin dependencias (mini pool). */
@@ -184,6 +277,7 @@ async function withConcurrency<T>(items: T[], limit: number, fn: (item: T) => Pr
 }
 
 const poll = async (): Promise<void> => {
+  if (Date.now() < pausedUntil) return;
   const rows = await prismaClient.emailLog.findMany({
     where: {
       status: "PENDING",
