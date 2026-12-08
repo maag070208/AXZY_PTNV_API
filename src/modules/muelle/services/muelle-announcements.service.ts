@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { HttpError } from "@core/middlewares/error.middleware";
+import { deleteObject, downloadObject, publicObjectUrl, uploadObject } from "@core/services/storage";
 import type {
   MuelleAnnouncementCreateInput,
   MuelleAnnouncementUpdateInput,
@@ -12,6 +13,7 @@ import type {
   MuelleAnnouncementScope,
 } from "../models/entity/muelle.entity";
 import { MuelleRolesService } from "./muelle-roles.service";
+import { decodeImage, storageKey } from "./muelle.utils";
 
 const select = {
   id: true,
@@ -19,6 +21,11 @@ const select = {
   body: true,
   pinned: true,
   departmentId: true,
+  imageKey: true,
+  imageName: true,
+  imageMime: true,
+  imageWidth: true,
+  imageHeight: true,
   authorId: true,
   createdAt: true,
   updatedAt: true,
@@ -32,11 +39,36 @@ type AnnouncementRecord = {
   body: string;
   pinned: boolean;
   departmentId: string | null;
+  imageKey: string | null;
+  imageName: string | null;
+  imageMime: string | null;
+  imageWidth: number | null;
+  imageHeight: number | null;
   authorId: string;
   createdAt: Date;
   updatedAt: Date;
   department: { name: string } | null;
   author: { name: string };
+};
+
+const EMPTY_IMAGE = {
+  imageKey: null,
+  imageName: null,
+  imageMime: null,
+  imageWidth: null,
+  imageHeight: null,
+} as const;
+
+/** URL de la imagen: pública del bucket en la intranet; ruta del API sin sesión en el portal. */
+const imageUrl = (row: AnnouncementRecord, portal: boolean): string | null => {
+  if (!row.imageKey) return null;
+  if (portal) return `/muelle/public/announcements/${row.id}/image`;
+  try {
+    return publicObjectUrl(row.imageKey);
+  } catch {
+    // Storage sin configurar: degradamos a la ruta del API en vez de tronar la lista.
+    return `/muelle/public/announcements/${row.id}/image`;
+  }
 };
 
 export class MuelleAnnouncementsService {
@@ -125,13 +157,33 @@ export class MuelleAnnouncementsService {
     return this.db.muelleAnnouncement.count({ where: { createdAt: { gte: since } } });
   }
 
-  async recent(actor: MuelleActor, take = 5): Promise<MuelleAnnouncementRow[]> {
-    const rows = await this.db.muelleAnnouncement.findMany({
+  async recent(actor: MuelleActor, take = 5, portal = false): Promise<MuelleAnnouncementRow[]> {
+    const rows = await this.recentRecords(take);
+    return rows.map((row) => this.toRow(actor, row, portal));
+  }
+
+  private recentRecords(take: number): Promise<AnnouncementRecord[]> {
+    return this.db.muelleAnnouncement.findMany({
       select,
       orderBy: [{ pinned: "desc" }, { createdAt: "desc" }],
       take,
     });
-    return rows.map((row) => this.toRow(actor, row));
+  }
+
+  /**
+   * Imagen para el portal público (sin sesión). Mismo criterio que el portal:
+   * solo avisos que están entre los `take` que muestra hoy; cualquier otro
+   * responde 404 como si no existiera.
+   */
+  async portalImage(
+    id: string,
+    take = 6
+  ): Promise<{ buffer: Buffer; fileName: string; mimeType: string | null }> {
+    const rows = await this.recentRecords(take);
+    const row = rows.find((item) => item.id === id);
+    if (!row?.imageKey) throw new HttpError(404, "MUELLE_ANNOUNCEMENT_IMAGE_NOT_FOUND");
+    const buffer = await downloadObject(row.imageKey);
+    return { buffer, fileName: row.imageName ?? "image", mimeType: row.imageMime };
   }
 
   async create(actor: MuelleActor, input: MuelleAnnouncementCreateInput): Promise<MuelleAnnouncementRow> {
@@ -141,17 +193,25 @@ export class MuelleAnnouncementsService {
     }
     await this.assertDepartment(departmentId);
 
-    const row = await this.db.muelleAnnouncement.create({
-      data: {
-        title: input.title,
-        body: input.body,
-        pinned: input.pinned ?? false,
-        departmentId,
-        authorId: actor.id,
-      },
-      select,
-    });
-    return this.toRow(actor, row);
+    // La imagen se sube antes de crear la fila (si falla el storage no queda nada a medias).
+    const image = input.image ? await this.storeImage(input.image) : null;
+    try {
+      const row = await this.db.muelleAnnouncement.create({
+        data: {
+          title: input.title,
+          body: input.body,
+          pinned: input.pinned ?? false,
+          departmentId,
+          authorId: actor.id,
+          ...(image ? image.data : {}),
+        },
+        select,
+      });
+      return this.toRow(actor, row);
+    } catch (err) {
+      if (image) await deleteObject(image.key).catch(() => undefined);
+      throw err;
+    }
   }
 
   async update(
@@ -170,16 +230,29 @@ export class MuelleAnnouncementsService {
     }
     await this.assertDepartment(departmentId);
 
-    const row = await this.db.muelleAnnouncement.update({
-      where: { id },
-      data: {
-        ...(input.title !== undefined ? { title: input.title } : {}),
-        ...(input.body !== undefined ? { body: input.body } : {}),
-        ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
-        ...(input.departmentId !== undefined ? { departmentId } : {}),
-      },
-      select,
-    });
+    // image: objeto = reemplaza, null = quita, ausente = no toca.
+    const image = input.image ? await this.storeImage(input.image) : null;
+    const row = await this.db.muelleAnnouncement
+      .update({
+        where: { id },
+        data: {
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.body !== undefined ? { body: input.body } : {}),
+          ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+          ...(input.departmentId !== undefined ? { departmentId } : {}),
+          ...(image ? image.data : {}),
+          ...(input.image === null ? EMPTY_IMAGE : {}),
+        },
+        select,
+      })
+      .catch(async (err) => {
+        if (image) await deleteObject(image.key).catch(() => undefined);
+        throw err;
+      });
+    // Best-effort: el objeto anterior ya no se usa; si falla el borrado no se tumba la operación.
+    if (current.imageKey && input.image !== undefined) {
+      await deleteObject(current.imageKey).catch(() => undefined);
+    }
     return this.toRow(actor, row);
   }
 
@@ -188,7 +261,40 @@ export class MuelleAnnouncementsService {
     if (!current) throw new HttpError(404, "MUELLE_ANNOUNCEMENT_NOT_FOUND");
     if (!this.canDelete(actor, current)) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
     await this.db.muelleAnnouncement.delete({ where: { id } });
+    if (current.imageKey) await deleteObject(current.imageKey).catch(() => undefined);
     return { ok: true };
+  }
+
+  /** Valida y sube la imagen; devuelve la clave y las columnas a guardar. */
+  private async storeImage(input: {
+    base64: string;
+    name: string;
+    mime: string;
+    width?: number | null;
+    height?: number | null;
+  }): Promise<{
+    key: string;
+    data: {
+      imageKey: string;
+      imageName: string;
+      imageMime: string;
+      imageWidth: number | null;
+      imageHeight: number | null;
+    };
+  }> {
+    const decoded = decodeImage(input);
+    const key = storageKey("announcements", decoded.name);
+    await uploadObject(key, decoded.buffer, decoded.mime);
+    return {
+      key,
+      data: {
+        imageKey: key,
+        imageName: decoded.name,
+        imageMime: decoded.mime,
+        imageWidth: input.width ?? null,
+        imageHeight: input.height ?? null,
+      },
+    };
   }
 
   private canEdit(actor: MuelleActor, row: AnnouncementRecord): boolean {
@@ -213,7 +319,7 @@ export class MuelleAnnouncementsService {
     if (!exists) throw new HttpError(400, "DEPARTMENT_NOT_FOUND");
   }
 
-  private toRow(actor: MuelleActor, row: AnnouncementRecord): MuelleAnnouncementRow {
+  private toRow(actor: MuelleActor, row: AnnouncementRecord, portal = false): MuelleAnnouncementRow {
     return {
       id: row.id,
       title: row.title,
@@ -225,6 +331,14 @@ export class MuelleAnnouncementsService {
       authorName: row.author.name,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
+      image: row.imageKey
+        ? {
+            url: imageUrl(row, portal) as string,
+            name: row.imageName ?? "image",
+            width: row.imageWidth,
+            height: row.imageHeight,
+          }
+        : null,
       canEdit: this.canEdit(actor, row),
       canDelete: this.canDelete(actor, row),
     };

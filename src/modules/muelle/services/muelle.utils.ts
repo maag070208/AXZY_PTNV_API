@@ -46,6 +46,44 @@ export const decodeFile = (file: MuelleFileInput, maxBytes = MAX_FILE_BYTES): De
   };
 };
 
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+export const IMAGE_MIMES = ["image/jpeg", "image/png", "image/webp"] as const;
+
+export interface DecodedImage {
+  name: string;
+  mime: string;
+  buffer: Buffer;
+}
+
+/** ¿Los primeros bytes corresponden al tipo declarado? (no confiar solo en el mime). */
+const matchesSignature = (mime: string, b: Buffer): boolean => {
+  if (mime === "image/jpeg") return b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+  if (mime === "image/png") return b.length > 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (mime === "image/webp")
+    return b.length >= 12 && b.subarray(0, 4).toString("ascii") === "RIFF" && b.subarray(8, 12).toString("ascii") === "WEBP";
+  return false;
+};
+
+/** Valida y decodifica la imagen de un aviso: jpeg/png/webp y máximo 5 MB decodificados. */
+export const decodeImage = (
+  image: { base64: string; name: string; mime: string },
+  maxBytes = MAX_IMAGE_BYTES
+): DecodedImage => {
+  const mime = image.mime.trim().toLowerCase();
+  if (!(IMAGE_MIMES as readonly string[]).includes(mime)) {
+    throw new HttpError(400, "MUELLE_IMAGE_TYPE_INVALID");
+  }
+  const file = decodeFile(
+    { fileName: image.name, mimeType: mime, base64: image.base64 },
+    Number.MAX_SAFE_INTEGER
+  );
+  if (file.buffer.length > maxBytes) {
+    throw new HttpError(400, "MUELLE_IMAGE_TOO_LARGE", { max: Math.floor(maxBytes / 1024 / 1024) });
+  }
+  if (!matchesSignature(mime, file.buffer)) throw new HttpError(400, "MUELLE_IMAGE_TYPE_INVALID");
+  return { name: file.fileName, mime, buffer: file.buffer };
+};
+
 export const storageKey = (folder: string, fileName: string): string =>
   `muelle/${folder}/${randomUUID()}-${sanitizeFileName(fileName)}`;
 

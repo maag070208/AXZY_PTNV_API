@@ -41,6 +41,16 @@ const Base64FileSchema = z.object({
 
 export type MuelleFileInput = z.infer<typeof Base64FileSchema>;
 
+/** Imagen de un aviso en base64 sin prefijo `data:`; el tipo y el tamaño se validan al decodificar. */
+const AnnouncementImageSchema = z.object({
+  base64: z.string().min(1),
+  name: z.string().trim().min(1).max(255),
+  mime: z.string().trim().min(1).max(50),
+  width: z.number().int().min(1).max(100_000).nullish(),
+  height: z.number().int().min(1).max(100_000).nullish(),
+});
+export type MuelleAnnouncementImageInput = z.infer<typeof AnnouncementImageSchema>;
+
 /** Lista de avisos: búsqueda, pestaña, área y página (todo opcional). */
 export const MuelleAnnouncementListDto = z.object({
   q: z.string().trim().max(120).optional(),
@@ -55,6 +65,7 @@ export const MuelleAnnouncementCreateDto = z.object({
   body: z.string().trim().min(1).max(5000),
   pinned: z.boolean().optional(),
   departmentId: z.string().nullish(),
+  image: AnnouncementImageSchema.nullish(),
 });
 export type MuelleAnnouncementCreateInput = z.infer<typeof MuelleAnnouncementCreateDto>;
 
@@ -64,6 +75,8 @@ export const MuelleAnnouncementUpdateDto = z
     body: z.string().trim().min(1).max(5000).optional(),
     pinned: z.boolean().optional(),
     departmentId: z.string().nullish(),
+    /** Objeto = reemplaza; null = quita; ausente = no toca. */
+    image: AnnouncementImageSchema.nullish(),
   })
   .refine((value) => Object.keys(value).length > 0, { message: "EMPTY_UPDATE" });
 export type MuelleAnnouncementUpdateInput = z.infer<typeof MuelleAnnouncementUpdateDto>;

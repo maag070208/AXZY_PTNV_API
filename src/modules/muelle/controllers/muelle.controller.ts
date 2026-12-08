@@ -115,7 +115,7 @@ export class MuelleController {
   /** Lo que ve un visitante: avisos del hotel y manuales para todos. */
   publicPortal = async (_req: Request, res: Response) => {
     const [announcements, manuals] = await Promise.all([
-      this.announcements.recent(MUELLE_GUEST, 6),
+      this.announcements.recent(MUELLE_GUEST, 6, true),
       this.manuals.portal(MUELLE_GUEST),
     ]);
     res.json({ announcements, manuals: manuals.public });
@@ -123,6 +123,15 @@ export class MuelleController {
 
   publicDownloadManual = async (req: Request, res: Response) => {
     sendFile(res, await this.manuals.download(MUELLE_GUEST, req.params.id));
+  };
+
+  publicAnnouncementImage = async (req: Request, res: Response) => {
+    const file = await this.announcements.portalImage(req.params.id);
+    res.setHeader("Content-Type", file.mimeType || "application/octet-stream");
+    res.setHeader("Content-Disposition", "inline");
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.setHeader("Content-Length", file.buffer.length);
+    res.send(file.buffer);
   };
 
   // --- Avisos -----------------------------------------------------------------

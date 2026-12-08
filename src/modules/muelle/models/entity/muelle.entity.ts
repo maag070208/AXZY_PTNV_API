@@ -95,6 +95,8 @@ export interface MuelleAnnouncementRow {
   authorName: string;
   createdAt: Date;
   updatedAt: Date;
+  /** Imagen única del aviso (null si no tiene). */
+  image: { url: string; name: string; width: number | null; height: number | null } | null;
   canEdit: boolean;
   canDelete: boolean;
 }

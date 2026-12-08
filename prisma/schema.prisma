@@ -3402,6 +3402,12 @@ model MuelleAnnouncement {
   department   Department? @relation(fields: [departmentId], references: [id])
   authorId     String
   author       User        @relation(fields: [authorId], references: [id])
+  /// Una imagen opcional por aviso (clave en storage `muelle/announcements/...`).
+  imageKey     String?    
+  imageName    String?     @db.VarChar(255)
+  imageMime    String?     @db.VarChar(50)
+  imageWidth   Int?       
+  imageHeight  Int?       
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
 
