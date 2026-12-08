@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
-import { staffRoleKeys } from "@core/permissions";
+import { scopeOf, staffRoleKeys, withinScope, type UserPermissions } from "@core/permissions";
 import {
   assertDateKey,
   localDateKey,
@@ -10,7 +10,7 @@ import {
   resolveWeekStartWithConfig,
 } from "@core/utils/timezone";
 import type { AuditLogger } from "@modules/users/services/user.service";
-import { loadScheduleAssignments, scheduleOn } from "./schedule-assignments";
+import { loadScheduleAssignments, scheduleOn, type DayType } from "./schedule-assignments";
 import { dateKeyOf, toUtcDate, weekdayOf } from "./workday-rules";
 import type { RosterCopyWeekInput, RosterQueryInput, RosterSaveInput } from "../models/dto/schedule.dto";
 
@@ -34,8 +34,34 @@ export class ScheduleRosterService {
     private readonly audit?: AuditLogger
   ) {}
 
+  /**
+   * Alcance de `permission` para el actor: `null` = todo el hotel; si no, el
+   * departamento al que queda limitado (AREA). Sin actor (uso interno) = todo.
+   * Con alcance NONE (o AREA sin departamento) responde 403.
+   */
+  scopeDepartment(actor: UserPermissions | undefined, permission: "schedules.view" | "schedules.manage"): string | null {
+    if (!actor) return null;
+    const scope = scopeOf(actor, permission);
+    if (scope === "ALL") return null;
+    if (scope === "AREA" && actor.departmentId) return actor.departmentId;
+    throw new HttpError(403, "FORBIDDEN");
+  }
+
+  /** 403 si alguna persona (por su departamento) queda fuera del alcance del actor. */
+  assertPeopleInScope(
+    actor: UserPermissions | undefined,
+    permission: "schedules.view" | "schedules.manage",
+    people: { departmentId: string | null }[]
+  ): void {
+    if (!actor) return;
+    const scope = scopeOf(actor, permission);
+    if (people.some((p) => !withinScope(actor, scope, { departmentId: p.departmentId }))) {
+      throw new HttpError(403, "FORBIDDEN");
+    }
+  }
+
   /** Los 7 días (`YYYY-MM-DD`) de la semana de nómina que contiene `dateKey`. */
-  private async weekDays(dateKey: string): Promise<string[]> {
+  async weekDays(dateKey: string): Promise<string[]> {
     const key = assertDateKey(dateKey);
     const timezone = await resolveTimezoneWithConfig(undefined, this.sysConfig);
     const weekStart = await resolveWeekStartWithConfig(this.sysConfig);
@@ -52,7 +78,7 @@ export class ScheduleRosterService {
   }
 
   /** 409 si alguna de las fechas cae en una semana con la pre-nómina cerrada. */
-  private async assertOpen(dates: string[]): Promise<void> {
+  async assertOpen(dates: string[]): Promise<void> {
     const starts = await this.weekStartsOf(dates);
     const closed = await this.db.payrollWeekClosure.findMany({
       where: { weekStart: { in: starts.map(toUtcDate) }, reopenedAt: null },
@@ -61,21 +87,34 @@ export class ScheduleRosterService {
     if (closed.length > 0) throw new HttpError(409, "PAYROLL_WEEK_CLOSED", { week: dateKeyOf(closed[0].weekStart) });
   }
 
-  async query(input: RosterQueryInput) {
+  async query(input: RosterQueryInput, actor?: UserPermissions) {
     const days = await this.weekDays(input.weekDate);
+    // El alcance va dentro del filtro: ningún `departmentId` pedido lo amplía.
+    const scopeDept = this.scopeDepartment(actor, "schedules.view");
+    if (scopeDept && input.departmentId && input.departmentId !== scopeDept) throw new HttpError(403, "FORBIDDEN");
+    const departmentId = scopeDept ?? input.departmentId;
     const [closure, people] = await Promise.all([
       this.db.payrollWeekClosure.findUnique({ where: { weekStart: toUtcDate(days[0]) } }),
       this.db.user.findMany({
         where: {
-          role: { in: staffRoleKeys() },
-          active: true,
-          employeeNumber: { not: null },
-          ...(input.departmentId && { departmentId: input.departmentId }),
+          AND: [
+            {
+              role: { in: staffRoleKeys() },
+              active: true,
+              employeeNumber: { not: null },
+            },
+            ...(departmentId ? [{ departmentId }] : []),
+          ],
         },
         select: { id: true, name: true, employeeNumber: true, department: { select: { id: true, name: true } } },
         orderBy: { name: "asc" },
       }),
     ]);
+    const weekNotes = await this.db.scheduleRosterWeekNote.findMany({
+      where: { weekStart: toUtcDate(days[0]), userId: { in: people.map((p) => p.id) } },
+      select: { userId: true, text: true },
+    });
+    const weekNoteOf = new Map(weekNotes.map((n) => [n.userId, n.text]));
     const loaded = await loadScheduleAssignments(
       this.db,
       people.map((p) => p.id),
@@ -92,14 +131,16 @@ export class ScheduleRosterService {
           const base = scheduleOn({ assignments: loaded.assignments, roster: [] }, person.id, date);
           baseScheduleName = base?.name ?? baseScheduleName;
           const schedule = entry ? entry.schedule : base;
-          if (entry?.restDay || !schedule) {
+          if ((entry && entry.dayType !== "SHIFT") || !schedule) {
             // Descanso del rol, o sin horario base (NONE).
             return {
               date,
               source: entry ? ("ROSTER" as const) : ("NONE" as const),
               scheduleId: null,
               scheduleName: null,
-              restDay: Boolean(entry),
+              restDay: entry ? entry.dayType === "REST" : false,
+              dayType: entry ? (entry.dayType as DayType) : null,
+              note: entry?.note ?? null,
               startTime: null,
               endTime: null,
             };
@@ -112,6 +153,8 @@ export class ScheduleRosterService {
             scheduleId: schedule.id,
             scheduleName: schedule.name,
             restDay: rest,
+            dayType: entry ? (entry.dayType as DayType) : null,
+            note: entry?.note ?? null,
             startTime: rest ? null : day.startTime,
             endTime: rest ? null : day.endTime,
           };
@@ -123,32 +166,36 @@ export class ScheduleRosterService {
           departmentId: person.department?.id ?? null,
           departmentName: person.department?.name ?? null,
           baseScheduleName,
+          weekNote: weekNoteOf.get(person.id) ?? null,
           cells,
         };
       }),
     };
   }
 
-  async save(actorId: string | undefined, input: RosterSaveInput) {
+  async save(actorId: string | undefined, input: RosterSaveInput, actor?: UserPermissions) {
     // Una sola instrucción por (persona, fecha): gana la última.
     const byKey = new Map<string, RosterSaveInput["entries"][number]>();
     for (const entry of input.entries) {
       assertDateKey(entry.date);
-      const chosen = [Boolean(entry.scheduleId), entry.restDay === true, entry.clear === true].filter(Boolean).length;
+      const nonShift = entry.restDay === true || (entry.dayType !== undefined && entry.dayType !== "SHIFT");
+      const chosen = [Boolean(entry.scheduleId), nonShift, entry.clear === true].filter(Boolean).length;
       if (chosen !== 1) throw new HttpError(400, "ROSTER_ENTRY_INVALID", { userId: entry.userId, date: entry.date });
       byKey.set(`${entry.userId}|${entry.date}`, entry);
     }
     const entries = [...byKey.values()];
+    const weekNotes = input.weekNotes ?? [];
 
-    await this.assertOpen(entries.map((e) => e.date));
+    await this.assertOpen([...entries.map((e) => e.date), ...weekNotes.map((n) => n.weekDate)]);
 
     const scheduleIds = [...new Set(entries.flatMap((e) => (e.scheduleId ? [e.scheduleId] : [])))];
-    const userIds = [...new Set(entries.map((e) => e.userId))];
+    const userIds = [...new Set([...entries.map((e) => e.userId), ...weekNotes.map((n) => n.userId)])];
     const [schedules, users] = await Promise.all([
       this.db.schedule.findMany({ where: { id: { in: scheduleIds } }, select: { id: true, active: true } }),
-      this.db.user.findMany({ where: { id: { in: userIds } }, select: { id: true } }),
+      this.db.user.findMany({ where: { id: { in: userIds } }, select: { id: true, departmentId: true } }),
     ]);
     if (users.length !== userIds.length) throw new HttpError(404, "USER_NOT_FOUND");
+    this.assertPeopleInScope(actor, "schedules.manage", users);
     if (schedules.length !== scheduleIds.length) throw new HttpError(404, "SCHEDULE_NOT_FOUND");
     if (schedules.some((s) => !s.active)) throw new HttpError(400, "INVALID_SCHEDULE");
 
@@ -164,15 +211,23 @@ export class ScheduleRosterService {
           cleared += count;
           continue;
         }
-        const data = entry.scheduleId
-          ? { scheduleId: entry.scheduleId, restDay: false }
-          : { scheduleId: null, restDay: true };
+        const dayType: DayType = entry.scheduleId ? "SHIFT" : entry.restDay ? "REST" : (entry.dayType as DayType);
+        const data = {
+          scheduleId: dayType === "SHIFT" ? (entry.scheduleId ?? null) : null,
+          dayType,
+          restDay: dayType === "REST",
+        };
+        // La nota solo cambia si la entrada la trae (null/"" la borra); si no, se conserva.
+        const note = entry.note === undefined ? undefined : entry.note?.trim() ? entry.note.trim() : null;
         await tx.scheduleRosterEntry.upsert({
           where,
-          create: { userId: entry.userId, date: toUtcDate(entry.date), ...data, createdById: actorId ?? null },
-          update: { ...data, createdById: actorId ?? null },
+          create: { userId: entry.userId, date: toUtcDate(entry.date), ...data, note: note ?? null, createdById: actorId ?? null },
+          update: { ...data, ...(note !== undefined && { note }), createdById: actorId ?? null },
         });
         saved += 1;
+      }
+      for (const n of weekNotes) {
+        await this.upsertWeekNote(tx, n.userId, (await this.weekDays(n.weekDate))[0], n.text, actorId);
       }
     });
 
@@ -186,16 +241,49 @@ export class ScheduleRosterService {
     return { saved, cleared };
   }
 
+  /** INCIDENCIAS de la semana: texto vacío la borra. */
+  async upsertWeekNote(
+    db: Pick<PrismaClient, "scheduleRosterWeekNote">,
+    userId: string,
+    weekStartKey: string,
+    text: string,
+    actorId: string | undefined
+  ): Promise<void> {
+    const weekStart = toUtcDate(weekStartKey);
+    const clean = text.trim().slice(0, 500);
+    if (!clean) {
+      await db.scheduleRosterWeekNote.deleteMany({ where: { userId, weekStart } });
+      return;
+    }
+    await db.scheduleRosterWeekNote.upsert({
+      where: { userId_weekStart: { userId, weekStart } },
+      create: { userId, weekStart, text: clean, createdById: actorId ?? null },
+      update: { text: clean, createdById: actorId ?? null },
+    });
+  }
+
   /** Copia el rol de una semana a otra por posición del día (la de destino se sobrescribe). */
-  async copyWeek(actorId: string | undefined, input: RosterCopyWeekInput) {
+  async copyWeek(actorId: string | undefined, input: RosterCopyWeekInput, actor?: UserPermissions) {
     const from = await this.weekDays(input.fromWeekDate);
     const to = await this.weekDays(input.toWeekDate);
     await this.assertOpen(to);
 
+    // El alcance va en el `AND` de la consulta: `userIds` no puede ampliarlo.
+    const scopeDept = this.scopeDepartment(actor, "schedules.manage");
+    if (input.userIds && scopeDept) {
+      const people = await this.db.user.findMany({
+        where: { id: { in: input.userIds } },
+        select: { departmentId: true },
+      });
+      this.assertPeopleInScope(actor, "schedules.manage", people);
+    }
     const sourceRows = await this.db.scheduleRosterEntry.findMany({
       where: {
-        date: { gte: toUtcDate(from[0]), lte: toUtcDate(from[6]) },
-        ...(input.userIds && { userId: { in: input.userIds } }),
+        AND: [
+          { date: { gte: toUtcDate(from[0]), lte: toUtcDate(from[6]) } },
+          ...(input.userIds ? [{ userId: { in: input.userIds } }] : []),
+          ...(scopeDept ? [{ user: { departmentId: scopeDept } }] : []),
+        ],
       },
     });
     // Sin `userIds`, se sobrescriben las personas que tienen rol en la semana origen.
@@ -206,6 +294,8 @@ export class ScheduleRosterService {
       date: toUtcDate(to[from.indexOf(dateKeyOf(r.date))]),
       scheduleId: r.scheduleId,
       restDay: r.restDay,
+      dayType: r.dayType,
+      note: r.note,
       createdById: actorId ?? null,
     }));
     await this.db.$transaction([

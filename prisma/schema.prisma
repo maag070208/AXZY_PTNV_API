@@ -283,10 +283,11 @@ model User {
   accessEventsAsEmployee AccessEvent[] @relation("AccessEventEmployee")
   accessEventsAsGuard    AccessEvent[] @relation("AccessEventGuard")
 
-  scheduleAssignments         ScheduleAssignment[]  @relation("ScheduleAssignee")
-  createdScheduleAssignments  ScheduleAssignment[]  @relation("ScheduleAssignmentCreator")
-  scheduleRosterEntries       ScheduleRosterEntry[] @relation("ScheduleRosterAssignee")
-  editedScheduleRosterEntries ScheduleRosterEntry[] @relation("ScheduleRosterEditor")
+  scheduleAssignments         ScheduleAssignment[]     @relation("ScheduleAssignee")
+  createdScheduleAssignments  ScheduleAssignment[]     @relation("ScheduleAssignmentCreator")
+  scheduleRosterEntries       ScheduleRosterEntry[]    @relation("ScheduleRosterAssignee")
+  editedScheduleRosterEntries ScheduleRosterEntry[]    @relation("ScheduleRosterEditor")
+  scheduleRosterWeekNotes     ScheduleRosterWeekNote[] @relation("ScheduleRosterWeekNoteUser")
 
   // Reloj checador: números del reloj vinculados a la persona y los vínculos
   // que capturó (relaciones con nombre para distinguir ambos roles).
@@ -1121,7 +1122,11 @@ model ScheduleRosterEntry {
   date       DateTime
   scheduleId String?
   schedule   Schedule? @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
+  /// Derivado de `dayType === "REST"`; la fuente de verdad es `dayType`.
   restDay    Boolean   @default(false)
+  /// SHIFT | REST | VACATION | PERMISSION | SICK | ABSENT. Solo SHIFT lleva `scheduleId`.
+  dayType    String    @default("SHIFT")
+  note       String?   @db.VarChar(300)
 
   createdById String?
   createdBy   User?    @relation("ScheduleRosterEditor", fields: [createdById], references: [id], onDelete: SetNull)
@@ -1131,6 +1136,23 @@ model ScheduleRosterEntry {
   @@unique([userId, date])
   @@index([date])
   @@map("schedule_roster_entries")
+}
+
+/// INCIDENCIAS de la hoja semanal: una nota libre por persona y semana de nómina
+/// (informativa; las horas extra salen de checadas + aprobación). `weekStart` = UTC-medianoche del primer día.
+model ScheduleRosterWeekNote {
+  id          String   @id @default(uuid())
+  userId      String
+  user        User     @relation("ScheduleRosterWeekNoteUser", fields: [userId], references: [id], onDelete: Cascade)
+  weekStart   DateTime
+  text        String   @db.VarChar(500)
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([userId, weekStart])
+  @@index([weekStart])
+  @@map("schedule_roster_week_notes")
 }
 
 // ---------------------------------------------------------------------------
@@ -3403,11 +3425,11 @@ model MuelleAnnouncement {
   authorId     String
   author       User        @relation(fields: [authorId], references: [id])
   /// Una imagen opcional por aviso (clave en storage `muelle/announcements/...`).
-  imageKey     String?    
+  imageKey     String?
   imageName    String?     @db.VarChar(255)
   imageMime    String?     @db.VarChar(50)
-  imageWidth   Int?       
-  imageHeight  Int?       
+  imageWidth   Int?
+  imageHeight  Int?
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
 
@@ -3560,14 +3582,15 @@ model MuelleQuotation {
 
 /// Renglón (producto) de una solicitud de cotización.
 model MuelleQuotationItem {
-  id          String          @id @default(uuid())
+  id          String                      @id @default(uuid())
   quotationId String
-  quotation   MuelleQuotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  quotation   MuelleQuotation             @relation(fields: [quotationId], references: [id], onDelete: Cascade)
   position    Int
-  product     String          @db.VarChar(200)
-  quantity    Decimal         @db.Decimal(12, 3)
-  unit        String          @db.VarChar(30)
-  notes       String?         @db.VarChar(300)
+  product     String                      @db.VarChar(200)
+  quantity    Decimal                     @db.Decimal(12, 3)
+  unit        String                      @db.VarChar(30)
+  notes       String?                     @db.VarChar(300)
+  optionItems MuelleQuotationOptionItem[]
 
   @@index([quotationId])
   @@map("muelle_quotation_items")
@@ -3575,18 +3598,34 @@ model MuelleQuotationItem {
 
 /// Opción de proveedor cotizada por Compras.
 model MuelleQuotationOption {
-  id           String          @id @default(uuid())
+  id           String                      @id @default(uuid())
   quotationId  String
-  quotation    MuelleQuotation @relation(fields: [quotationId], references: [id], onDelete: Cascade)
-  supplier     String          @db.VarChar(120)
-  totalPrice   Decimal         @db.Decimal(14, 2)
+  quotation    MuelleQuotation             @relation(fields: [quotationId], references: [id], onDelete: Cascade)
+  supplier     String                      @db.VarChar(120)
+  totalPrice   Decimal                     @db.Decimal(14, 2)
   deliveryDays Int?
-  notes        String?         @db.VarChar(500)
+  notes        String?                     @db.VarChar(500)
   storageKey   String?
   fileName     String?
   mimeType     String?
-  createdAt    DateTime        @default(now())
+  createdAt    DateTime                    @default(now())
+  items        MuelleQuotationOptionItem[]
 
   @@index([quotationId])
   @@map("muelle_quotation_options")
+}
+
+/// Precio unitario que el proveedor da a un renglón de la cotización.
+model MuelleQuotationOptionItem {
+  id              String                @id @default(uuid())
+  optionId        String
+  option          MuelleQuotationOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  quotationItemId String
+  quotationItem   MuelleQuotationItem   @relation(fields: [quotationItemId], references: [id], onDelete: Cascade)
+  unitPrice       Decimal               @db.Decimal(14, 2)
+  notes           String?               @db.VarChar(300)
+
+  @@unique([optionId, quotationItemId])
+  @@index([quotationItemId])
+  @@map("muelle_quotation_option_items")
 }

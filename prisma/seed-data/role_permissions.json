@@ -361,6 +361,21 @@
   },
   {
     "role": "MANAGER",
+    "permission": "schedules.manage",
+    "scope": "AREA"
+  },
+  {
+    "role": "AREA_HEAD",
+    "permission": "schedules.view",
+    "scope": "AREA"
+  },
+  {
+    "role": "AREA_HEAD",
+    "permission": "schedules.manage",
+    "scope": "AREA"
+  },
+  {
+    "role": "MANAGER",
     "permission": "overtime.view",
     "scope": "ALL"
   },

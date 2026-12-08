@@ -1,4 +1,6 @@
-import { Router } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
+import { HttpError } from "@core/middlewares/error.middleware";
+import multer from "multer";
 import { authenticate, requiresPermission } from "@core/middlewares/auth.middleware";
 import { asyncHandler } from "@core/utils/asyncHandler";
 import { registerPath } from "@core/swagger/registry";
@@ -15,10 +17,21 @@ import {
   RosterResponseSchema,
   RosterSaveDto,
   RosterCopyWeekDto,
+  RosterTemplateQueryDto,
 } from "../models/dto/schedule.dto";
 import type { ScheduleController } from "../controllers/schedule.controller";
 
 const bearer = [{ bearerAuth: [] }];
+
+/** Carga del rol semanal: .xlsx/.xls de hasta 2 MB, en memoria. */
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => cb(null, /\.xlsx?$/i.test(file.originalname)),
+});
+/** `upload.single("file")` que responde 413 (y no 500) cuando el archivo pasa de 2 MB. */
+const uploadFile = (req: Request, res: Response, next: NextFunction): void =>
+  upload.single("file")(req, res, (err: unknown) => (err ? next(new HttpError(413, "FILE_TOO_LARGE")) : next()));
 
 export const createSchedulesRouter = (controller: ScheduleController): Router => {
   const router = Router();
@@ -162,6 +175,44 @@ export const createSchedulesRouter = (controller: ScheduleController): Router =>
     responses: { 200: { description: "{ copied }" } },
   });
 
+  registerPath({
+    method: "get",
+    path: "/schedules/roster/template",
+    tags: ["Schedules"],
+    summary: "Weekly roster Excel template (people in the caller's scope, 7 payroll-week days, INCIDENCIAS, schedule dropdown)",
+    security: bearer,
+    request: { query: RosterTemplateQueryDto },
+    responses: { 200: { description: "Excel file", content: { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": { schema: { type: "string", format: "binary" } } } } },
+  });
+
+  for (const [path, summary] of [
+    ["/schedules/roster/import/preview", "Preview a roster upload (resolves every cell; writes nothing)"],
+    ["/schedules/roster/import", "Confirm a roster upload (re-resolves in a transaction; 409 closed week, 403 out of scope)"],
+  ] as const) {
+    registerPath({
+      method: "post",
+      path,
+      tags: ["Schedules"],
+      summary,
+      security: bearer,
+      request: {
+        body: {
+          required: true,
+          content: {
+            "multipart/form-data": {
+              schema: {
+                type: "object",
+                properties: { file: { type: "string", format: "binary" }, weekDate: { type: "string", example: "2026-12-03" } },
+                required: ["file", "weekDate"],
+              },
+            },
+          },
+        },
+      },
+      responses: { 200: { description: "Plan / result" } },
+    });
+  }
+
   router.use(authenticate);
 
   // Catálogo (catálogos primero para no colisionar con rutas hijas).
@@ -175,6 +226,19 @@ export const createSchedulesRouter = (controller: ScheduleController): Router =>
   // Rol semanal (antes de las rutas `/:id`).
   router.post("/roster/query", requiresPermission("schedules.view"), asyncHandler(controller.rosterQuery));
   router.put("/roster", requiresPermission("schedules.manage"), asyncHandler(controller.rosterSave));
+  router.get("/roster/template", requiresPermission("schedules.manage"), asyncHandler(controller.rosterTemplate));
+  router.post(
+    "/roster/import/preview",
+    requiresPermission("schedules.manage"),
+    uploadFile,
+    asyncHandler(controller.rosterImportPreview)
+  );
+  router.post(
+    "/roster/import",
+    requiresPermission("schedules.manage"),
+    uploadFile,
+    asyncHandler(controller.rosterImportConfirm)
+  );
   router.post("/roster/copy-week", requiresPermission("schedules.manage"), asyncHandler(controller.rosterCopyWeek));
 
   router.get("/:id/assignees", requiresPermission("schedules.view"), asyncHandler(controller.assigned));

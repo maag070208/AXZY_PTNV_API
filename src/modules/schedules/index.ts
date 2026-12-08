@@ -6,6 +6,7 @@ import { ScheduleService } from "./services/schedule.service";
 import { WeeklyAttendanceService } from "./services/weekly-attendance.service";
 import { PeopleAttendanceService } from "./services/people-attendance.service";
 import { ScheduleRosterService } from "./services/schedule-roster.service";
+import { ScheduleRosterImportService } from "./services/schedule-roster-import.service";
 import { PayrollReviewService } from "./services/payroll-review.service";
 import { ScheduleController } from "./controllers/schedule.controller";
 import { createSchedulesRouter } from "./routes/schedule.routes";
@@ -29,7 +30,8 @@ export const createSchedulesModule = (deps: SchedulesModuleDeps = {}) => {
   );
   const payrollReview = new PayrollReviewService(prismaClient, deps.audit);
   const roster = new ScheduleRosterService(prismaClient, deps.sysConfig, deps.audit);
-  const controller = new ScheduleController(service, weeklyAttendance, peopleAttendance, payrollReview, roster);
+  const rosterImport = new ScheduleRosterImportService(prismaClient, roster, deps.audit);
+  const controller = new ScheduleController(service, weeklyAttendance, peopleAttendance, payrollReview, roster, rosterImport);
   return { router: createSchedulesRouter(controller), service, weeklyAttendance };
 };
 

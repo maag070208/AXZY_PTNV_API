@@ -8,7 +8,7 @@ import type {
   AccessReportSessionRow,
   AccessReportSessions,
 } from "@modules/access/models/entity/access.entity";
-import { loadScheduleAssignments, scheduleOn, type LoadedSchedules } from "./schedule-assignments";
+import { dayTypeOn, loadScheduleAssignments, scheduleOn, type LoadedSchedules } from "./schedule-assignments";
 import { alignByPerson } from "./shift-alignment";
 import { computeWorkday, dateKeyOf, scheduledStartAt, toUtcDate, type Workday, type WorkdaySchedule } from "./workday-rules";
 import type {
@@ -155,7 +155,12 @@ export class PeopleAttendanceService {
       const has = (incident: AccessReportSessionRow["incident"]) => sessions.some((s) => s.incident === incident);
       return {
         date,
-        status: dayStatus(date, sessions.length > 0, workday, schedule, at),
+        // Vacaciones/permiso/incapacidad llegan como descanso sintetizado (no son falta);
+        // la falta explícita del rol sí lo es aunque no haya horario.
+        status:
+          sessions.length === 0 && date <= at.today && dayTypeOn(assignments, person.id, date) === "ABSENT"
+            ? "ABSENCE"
+            : dayStatus(date, sessions.length > 0, workday, schedule, at),
         entryAt: entries[0] ?? null,
         // Mientras sigue en sitio no hay salida que mostrar.
         exitAt: onSite ? null : exits[exits.length - 1] ?? null,

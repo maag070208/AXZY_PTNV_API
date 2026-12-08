@@ -170,6 +170,9 @@ const WeeklyAttendanceTotalsSchema = z.object({
   missingMin: z.number(),
   absences: z.number(),
   incompleteDays: z.number(),
+  vacationDays: z.number(),
+  permissionDays: z.number(),
+  sickDays: z.number(),
   workedDays: z.number(),
 });
 
@@ -196,7 +199,7 @@ export const WeeklyAttendanceReportSchema = registry.register(
         days: z.array(
           z.object({
             date: z.string(),
-            status: z.enum(["WORKED", "OVERTIME", "ABSENCE", "INCOMPLETE", "REST", "REST_WORKED", "NO_INFO", "FUTURE"]),
+            status: z.enum(["WORKED", "OVERTIME", "ABSENCE", "INCOMPLETE", "REST", "REST_WORKED", "VACATION", "PERMISSION", "SICK", "NO_INFO", "FUTURE"]),
             entryAt: z.string().nullable(),
             exitAt: z.string().nullable(),
             sessions: z.array(
@@ -311,6 +314,7 @@ export const PeopleAttendanceResponseSchema = registry.register(
 /* Rol semanal                                                         */
 /* ------------------------------------------------------------------ */
 
+const DAY_TYPE_VALUES = ["SHIFT", "REST", "VACATION", "PERMISSION", "SICK", "ABSENT"] as const;
 const DATE_KEY = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "DATE_FORMAT");
 
 export const RosterQueryDto = registry.register(
@@ -331,6 +335,9 @@ export const RosterCellSchema = registry.register(
     scheduleId: z.string().nullable(),
     scheduleName: z.string().nullable(),
     restDay: z.boolean(),
+    /** Estado del día guardado en el rol; `null` = sin entrada de rol (manda el horario base). */
+    dayType: z.enum(DAY_TYPE_VALUES).nullable(),
+    note: z.string().nullable(),
     startTime: z.string().nullable(),
     endTime: z.string().nullable(),
   })
@@ -349,6 +356,8 @@ export const RosterResponseSchema = registry.register(
         departmentId: z.string().nullable(),
         departmentName: z.string().nullable(),
         baseScheduleName: z.string().nullable(),
+        /** INCIDENCIAS de la semana (nota libre). */
+        weekNote: z.string().nullable(),
         cells: z.array(RosterCellSchema),
       })
     ),
@@ -365,12 +374,20 @@ export const RosterSaveDto = registry.register(
           date: DATE_KEY,
           scheduleId: z.string().min(1).nullable().optional(),
           restDay: z.boolean().optional(),
+          /** Estado sin turno: REST | VACATION | PERMISSION | SICK | ABSENT. */
+          dayType: z.enum(DAY_TYPE_VALUES).optional(),
+          note: z.string().max(300).nullable().optional(),
           clear: z.boolean().optional(),
         })
       )
-      .min(1)
-      .max(2000),
-  })
+      .max(2000)
+      .default([]),
+    /** INCIDENCIAS por persona y semana (texto vacío la borra). */
+    weekNotes: z
+      .array(z.object({ userId: z.string().min(1), weekDate: DATE_KEY, text: z.string().max(500) }))
+      .max(2000)
+      .optional(),
+  }).refine((v) => v.entries.length + (v.weekNotes?.length ?? 0) > 0, { message: "ROSTER_EMPTY" })
 );
 export type RosterSaveInput = z.infer<typeof RosterSaveDto>;
 
@@ -383,3 +400,12 @@ export const RosterCopyWeekDto = registry.register(
   })
 );
 export type RosterCopyWeekInput = z.infer<typeof RosterCopyWeekDto>;
+
+export const RosterTemplateQueryDto = z.object({
+  /** Cualquier día de la semana de nómina de la plantilla. */
+  weekDate: DATE_KEY,
+  departmentId: z.string().min(1).optional(),
+});
+
+/** Campos de texto que acompañan al archivo (multipart). */
+export const RosterImportBodyDto = z.object({ weekDate: DATE_KEY });

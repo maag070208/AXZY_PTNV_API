@@ -62,6 +62,7 @@ export const createMuelleRouter = (
   router.post("/quotations", asyncHandler(controller.createQuotation));
   router.get("/quotations/:id", asyncHandler(controller.getQuotation));
   router.post("/quotations/:id/options", asyncHandler(controller.addQuotationOption));
+  router.patch("/quotations/:id/options/:optionId", asyncHandler(controller.updateQuotationOption));
   router.post("/quotations/:id/ready", asyncHandler(controller.markQuotationReady));
   router.post("/quotations/:id/choose", asyncHandler(controller.chooseQuotationOption));
   router.post("/quotations/:id/cancel", asyncHandler(controller.cancelQuotation));

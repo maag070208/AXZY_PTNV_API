@@ -6,6 +6,8 @@ import { buildPayrollWorkbook } from "../services/payroll-excel";
 import { buildPrePayroll } from "../services/pre-payroll";
 import type { PeopleAttendanceService } from "../services/people-attendance.service";
 import type { ScheduleRosterService } from "../services/schedule-roster.service";
+import type { ScheduleRosterImportService } from "../services/schedule-roster-import.service";
+import { HttpError } from "@core/middlewares/error.middleware";
 import type { PayrollReviewService } from "../services/payroll-review.service";
 import type { AttendanceSource } from "../models/entity/schedule.entity";
 import {
@@ -17,7 +19,9 @@ import {
   PayrollReviewUpsertDto,
   PayrollWeekQueryDto,
   RosterCopyWeekDto,
+  RosterImportBodyDto,
   RosterQueryDto,
+  RosterTemplateQueryDto,
   RosterSaveDto,
   ScheduleCreateDto,
   ScheduleUpdateDto,
@@ -30,19 +34,43 @@ export class ScheduleController {
     private readonly weeklyAttendance: WeeklyAttendanceService,
     private readonly peopleAttendance: PeopleAttendanceService,
     private readonly payrollReview: PayrollReviewService,
-    private readonly roster: ScheduleRosterService
+    private readonly roster: ScheduleRosterService,
+    private readonly rosterImport: ScheduleRosterImportService
   ) {}
 
   rosterQuery = async (req: Request, res: Response): Promise<void> => {
-    res.json(await this.roster.query(RosterQueryDto.parse(req.body)));
+    res.json(await this.roster.query(RosterQueryDto.parse(req.body), req.user));
   };
 
   rosterSave = async (req: Request, res: Response): Promise<void> => {
-    res.json(await this.roster.save(req.user?.id, RosterSaveDto.parse(req.body)));
+    res.json(await this.roster.save(req.user?.id, RosterSaveDto.parse(req.body), req.user));
   };
 
   rosterCopyWeek = async (req: Request, res: Response): Promise<void> => {
-    res.json(await this.roster.copyWeek(req.user?.id, RosterCopyWeekDto.parse(req.body)));
+    res.json(await this.roster.copyWeek(req.user?.id, RosterCopyWeekDto.parse(req.body), req.user));
+  };
+
+  /** Plantilla Excel del rol de la semana de nómina (personas del alcance, 7 días, INCIDENCIAS). */
+  rosterTemplate = async (req: Request, res: Response): Promise<void> => {
+    const { weekDate, departmentId } = RosterTemplateQueryDto.parse(req.query);
+    const buffer = await this.rosterImport.template(weekDate, departmentId, req.user);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="rol-semanal-${weekDate}.xlsx"`);
+    res.send(buffer);
+  };
+
+  rosterImportPreview = async (req: Request, res: Response): Promise<void> => {
+    if (!req.file) throw new HttpError(400, "EXCEL_FILE_REQUIRED");
+    const { weekDate } = RosterImportBodyDto.parse(req.body);
+    res.json(await this.rosterImport.preview(req.file.buffer, weekDate, req.user));
+  };
+
+  rosterImportConfirm = async (req: Request, res: Response): Promise<void> => {
+    if (!req.file) throw new HttpError(400, "EXCEL_FILE_REQUIRED");
+    const { weekDate } = RosterImportBodyDto.parse(req.body);
+    res.json(
+      await this.rosterImport.confirm(req.file.buffer, req.file.originalname ?? null, weekDate, req.user?.id, req.user)
+    );
   };
 
   weeklyAttendanceReport = async (req: Request, res: Response): Promise<void> => {

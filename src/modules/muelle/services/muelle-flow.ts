@@ -102,3 +102,22 @@ export const folioOf = (consecutive: number): string => `OC-${String(consecutive
 
 /** Folio de cotización `CT-0001`. */
 export const quotationFolioOf = (consecutive: number): string => `CT-${String(consecutive).padStart(4, "0")}`;
+
+/**
+ * Valida el desglose de una opción contra los renglones de la cotización (sin
+ * repetidos ni ajenos) y calcula el total. `null` si algún renglón es inválido.
+ */
+export const priceOptionLines = (
+  quotationItems: { id: string; quantity: number }[],
+  lines: { quotationItemId: string; unitPrice: number }[]
+): number | null => {
+  const byId = new Map(quotationItems.map((item) => [item.id, item]));
+  const seen = new Set<string>();
+  for (const line of lines) {
+    if (!byId.has(line.quotationItemId) || seen.has(line.quotationItemId)) return null;
+    seen.add(line.quotationItemId);
+  }
+  return totalOf(
+    lines.map((line) => ({ quantity: byId.get(line.quotationItemId)!.quantity, unitPrice: line.unitPrice }))
+  );
+};

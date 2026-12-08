@@ -259,6 +259,11 @@ export class MuelleController {
     res.json(await this.quotations.addOption(actorOf(res), req.params.id, input));
   };
 
+  updateQuotationOption = async (req: Request, res: Response) => {
+    const input = MuelleQuotationOptionDto.parse(req.body);
+    res.json(await this.quotations.updateOption(actorOf(res), req.params.id, req.params.optionId, input));
+  };
+
   markQuotationReady = async (req: Request, res: Response) => {
     res.json(await this.quotations.markReady(actorOf(res), req.params.id));
   };

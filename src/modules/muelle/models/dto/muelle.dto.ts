@@ -121,13 +121,26 @@ export const MuelleQuotationCreateDto = z.object({
 });
 export type MuelleQuotationCreateInput = z.infer<typeof MuelleQuotationCreateDto>;
 
-export const MuelleQuotationOptionDto = z.object({
+export const MuelleQuotationOptionItemDto = z.object({
+  quotationItemId: z.string().min(1),
+  unitPrice: z.coerce.number().min(0).max(100_000_000),
+  notes: z.string().trim().max(300).nullish(),
+});
+
+export const MuelleQuotationOptionDto = z
+  .object({
   supplier: z.string().trim().min(1).max(120),
-  totalPrice: z.coerce.number().min(0).max(100_000_000),
+  /** Con `items` el total se calcula en servidor; sin ellos es obligatorio. */
+  totalPrice: z.coerce.number().min(0).max(100_000_000).optional(),
+  items: z.array(MuelleQuotationOptionItemDto).min(1).max(50).optional(),
   deliveryDays: z.coerce.number().int().min(0).max(3650).nullish(),
   notes: z.string().trim().max(500).nullish(),
   file: Base64FileSchema.nullish(),
-});
+  })
+  .refine((v) => v.items !== undefined || v.totalPrice !== undefined, {
+    path: ["totalPrice"],
+    message: "TOTAL_OR_ITEMS_REQUIRED",
+  });
 export type MuelleQuotationOptionInput = z.infer<typeof MuelleQuotationOptionDto>;
 
 export const MuelleQuotationChooseDto = z.object({

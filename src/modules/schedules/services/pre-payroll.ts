@@ -14,6 +14,9 @@ const STATUS_KEY: Partial<Record<WeeklyAttendanceDayStatus, string>> = {
   REST_WORKED: "DT",
   REST: "D",
   ABSENCE: "F",
+  VACATION: "V",
+  SICK: "I",
+  PERMISSION: "P",
 };
 
 export const MONTHS = [

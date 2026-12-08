@@ -10,7 +10,7 @@ import {
 } from "@core/utils/timezone";
 import { TimeClockReportService } from "@modules/time-clock/services/time-clock-report.service";
 import { comparePayrollOrder } from "./payroll-order";
-import { loadScheduleAssignments, scheduleOn } from "./schedule-assignments";
+import { dayTypeOn, type DayType, loadScheduleAssignments, scheduleOn } from "./schedule-assignments";
 import { alignByPerson } from "./shift-alignment";
 import { computeWorkday, dateKeyOf, scheduledStartAt, shiftOf, toUtcDate } from "./workday-rules";
 import type {
@@ -48,6 +48,13 @@ const addDays = (dayKey: string, days: number) => {
 /** Estados que cuentan como día trabajado (pantalla, Excel y PDF de pre-nómina). */
 const WORKED_STATUSES = new Set<WeeklyAttendanceDayStatus>(["WORKED", "OVERTIME", "INCOMPLETE", "REST_WORKED"]);
 
+/** Estado del rol semanal → estado justificado del reporte. */
+const JUSTIFIED_STATUS: Partial<Record<DayType, WeeklyAttendanceDayStatus>> = {
+  VACATION: "VACATION",
+  PERMISSION: "PERMISSION",
+  SICK: "SICK",
+};
+
 const emptyTotals = (): WeeklyAttendanceTotals => ({
   workedMin: 0,
   scheduledMin: 0,
@@ -58,6 +65,9 @@ const emptyTotals = (): WeeklyAttendanceTotals => ({
   missingMin: 0,
   absences: 0,
   incompleteDays: 0,
+  vacationDays: 0,
+  permissionDays: 0,
+  sickDays: 0,
   workedDays: 0,
 });
 
@@ -166,8 +176,13 @@ export class WeeklyAttendanceService {
         const workday = computeWorkday(dayKey, daySessions, schedule, timezone);
         const incomplete = daySessions.some((s) => s.incident !== null && INCOMPLETE_INCIDENTS.has(s.incident));
 
+        // Estado explícito del rol semanal: justificados y falta ya no dependen de las checadas.
+        const dayType = dayTypeOn(assignments, person.id, dayKey);
+
         let status: WeeklyAttendanceDayStatus;
-        if (dayKey > today) status = "FUTURE";
+        if (dayType && JUSTIFIED_STATUS[dayType] && daySessions.length === 0) status = JUSTIFIED_STATUS[dayType];
+        else if (dayKey > today) status = "FUTURE";
+        else if (dayType === "ABSENT" && daySessions.length === 0) status = "ABSENCE";
         else if (!linked) status = "NO_INFO";
         else if (daySessions.length > 0) {
           status = incomplete ? "INCOMPLETE" : workday.restDay ? "REST_WORKED" : workday.extraMin > 0 ? "OVERTIME" : "WORKED";
@@ -181,6 +196,9 @@ export class WeeklyAttendanceService {
         const approvedExtraMin = decision?.status === "APPROVED" ? decision.extraMin : 0;
 
         const counts = status !== "FUTURE" && status !== "NO_INFO";
+        if (status === "VACATION") totals.vacationDays += 1;
+        if (status === "PERMISSION") totals.permissionDays += 1;
+        if (status === "SICK") totals.sickDays += 1;
         if (counts) {
           totals.workedMin += workday.workedMin;
           totals.scheduledMin += workday.scheduledMin;

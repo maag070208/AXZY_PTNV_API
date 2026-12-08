@@ -456,6 +456,7 @@
     "description": "Consultar horarios y a quién están asignados",
     "scopes": [
       "NONE",
+      "AREA",
       "ALL"
     ],
     "sensitive": false,
@@ -468,6 +469,7 @@
     "description": "Crear horarios y asignarlos en bloque",
     "scopes": [
       "NONE",
+      "AREA",
       "ALL"
     ],
     "sensitive": false,

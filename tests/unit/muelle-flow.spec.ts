@@ -7,6 +7,7 @@ import {
   creationSignatures,
   folioOf,
   initialStatusFor,
+  priceOptionLines,
   signStepFor,
   totalOf,
 } from "../../src/modules/muelle/services/muelle-flow";
@@ -179,4 +180,15 @@ test("rechazar exige motivo", () => {
   expect(MuelleOrderRejectDto.parse({ comment: "No hay presupuesto" }).comment).toBe(
     "No hay presupuesto"
   );
+});
+
+test("desglose de opción: total, repetidos y renglones ajenos", () => {
+  const items = [
+    { id: "a", quantity: 2 },
+    { id: "b", quantity: 3 },
+  ];
+  const line = (quotationItemId: string, unitPrice: number) => ({ quotationItemId, unitPrice });
+  expect(priceOptionLines(items, [line("a", 10.5), line("b", 1)])).toBe(24);
+  expect(priceOptionLines(items, [line("a", 1), line("a", 1)])).toBeNull();
+  expect(priceOptionLines(items, [line("z", 1)])).toBeNull();
 });

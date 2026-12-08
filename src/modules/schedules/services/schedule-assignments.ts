@@ -15,6 +15,13 @@ export interface LoadedSchedules {
 /** Horario resuelto de un día: el real o el sintetizado de un descanso del rol. */
 export type ResolvedSchedule = WorkdaySchedule & { id: string | null };
 
+/** Estado del día del rol semanal (`ScheduleRosterEntry.dayType`). */
+export const DAY_TYPES = ["SHIFT", "REST", "VACATION", "PERMISSION", "SICK", "ABSENT"] as const;
+export type DayType = (typeof DAY_TYPES)[number];
+
+/** Estados justificados: no cuentan como falta ni suman horas programadas. */
+export const JUSTIFIED_DAY_TYPES: readonly DayType[] = ["VACATION", "PERMISSION", "SICK"];
+
 /** Tolerancias por defecto (las del esquema de `Schedule`) cuando el descanso no tiene horario base. */
 const REST_DEFAULTS = { entryToleranceMin: 10, exitToleranceMin: 10, mealBreakMin: 0, minOvertimeMin: 60 };
 
@@ -89,4 +96,15 @@ export const scheduleOn = (
       },
     ],
   };
+};
+
+/**
+ * Estado del día según el rol semanal: `null` = sin entrada de rol (manda el
+ * horario base). `scheduleOn` resuelve el horario; este helper dice POR QUÉ
+ * (vacaciones, permiso, incapacidad, falta explícita, descanso o turno).
+ */
+export const dayTypeOn = (loaded: LoadedSchedules, userId: string, dayKey: string): DayType | null => {
+  const dayMs = toUtcDate(dayKey).getTime();
+  const entry = loaded.roster.find((r) => r.userId === userId && r.date.getTime() === dayMs);
+  return entry ? (entry.dayType as DayType) : null;
 };

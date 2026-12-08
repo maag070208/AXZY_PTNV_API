@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { HttpError } from "@core/middlewares/error.middleware";
-import { downloadObject, uploadObject } from "@core/services/storage";
+import { deleteObject, downloadObject, uploadObject } from "@core/services/storage";
 import type {
   MuelleQuotationCreateInput,
   MuelleQuotationOptionInput,
@@ -9,7 +9,7 @@ import type {
 import type { MuelleActor } from "../models/entity/muelle.entity";
 import { MuelleNotifier } from "./muelle-notifier.service";
 import { MuelleRolesService } from "./muelle-roles.service";
-import { quotationFolioOf } from "./muelle-flow";
+import { priceOptionLines, quotationFolioOf } from "./muelle-flow";
 import {
   decimalToNumber,
   decodeFile,
@@ -52,6 +52,9 @@ const quotationSelect = {
       storageKey: true,
       mimeType: true,
       createdAt: true,
+      items: {
+        select: { quotationItemId: true, unitPrice: true, notes: true },
+      },
     },
   },
 } as const;
@@ -165,6 +168,8 @@ export class MuelleQuotationsService {
     const row = await this.load(id);
     this.assertStatus(row, ["requested", "in_review", "ready"]);
 
+    const totalPrice = this.optionTotal(row, input);
+
     const file = input.file ? decodeFile(input.file) : null;
     const key = file ? storageKey("quotations", file.fileName) : null;
     if (file && key) {
@@ -176,7 +181,18 @@ export class MuelleQuotationsService {
         data: {
           quotationId: id,
           supplier: input.supplier,
-          totalPrice: round2(input.totalPrice),
+          totalPrice,
+          ...(input.items
+            ? {
+                items: {
+                  create: input.items.map((line) => ({
+                    quotationItemId: line.quotationItemId,
+                    unitPrice: round2(line.unitPrice),
+                    notes: line.notes?.trim() || null,
+                  })),
+                },
+              }
+            : {}),
           deliveryDays: input.deliveryDays ?? null,
           notes: input.notes?.trim() || null,
           storageKey: key,
@@ -188,6 +204,65 @@ export class MuelleQuotationsService {
         await tx.muelleQuotation.update({ where: { id }, data: { status: "in_review" } });
       }
     });
+    return this.get(actor, id);
+  }
+
+  /** Con desglose valida renglones y calcula el total en servidor; sin él, total manual. */
+  private optionTotal(row: QuotationRecord, input: MuelleQuotationOptionInput): number {
+    if (!input.items) return round2(input.totalPrice ?? 0);
+    const total = priceOptionLines(
+      row.items.map((item) => ({ id: item.id, quantity: decimalToNumber(item.quantity) ?? 0 })),
+      input.items
+    );
+    if (total === null) throw new HttpError(400, "MUELLE_QUOTATION_OPTION_INVALID_ITEM");
+    return total;
+  }
+
+  /** Compras edita una opción (mismos campos y estados que el alta); reemplaza el desglose. */
+  async updateOption(actor: MuelleActor, id: string, optionId: string, input: MuelleQuotationOptionInput) {
+    this.assertPurchasing(actor);
+    const row = await this.load(id);
+    this.assertStatus(row, ["requested", "in_review", "ready"]);
+    const current = row.options.find((o) => o.id === optionId);
+    if (!current) throw new HttpError(404, "MUELLE_QUOTATION_OPTION_NOT_FOUND");
+    if (row.chosenOptionId === optionId) throw new HttpError(409, "MUELLE_QUOTATION_OPTION_LOCKED");
+
+    const totalPrice = this.optionTotal(row, input);
+    const file = input.file ? decodeFile(input.file) : null;
+    const key = file ? storageKey("quotations", file.fileName) : null;
+    if (file && key) {
+      await uploadObject(key, file.buffer, file.mimeType ?? "application/octet-stream");
+    }
+
+    await this.db.$transaction(async (tx) => {
+      await tx.muelleQuotationOptionItem.deleteMany({ where: { optionId } });
+      if (input.items) {
+        await tx.muelleQuotationOptionItem.createMany({
+          data: input.items.map((line) => ({
+            optionId,
+            quotationItemId: line.quotationItemId,
+            unitPrice: round2(line.unitPrice),
+            notes: line.notes?.trim() || null,
+          })),
+        });
+      }
+      await tx.muelleQuotationOption.update({
+        where: { id: optionId },
+        data: {
+          supplier: input.supplier,
+          totalPrice,
+          deliveryDays: input.deliveryDays ?? null,
+          notes: input.notes?.trim() || null,
+          // Sin archivo nuevo se conserva el anterior.
+          ...(file && key ? { storageKey: key, fileName: file.fileName, mimeType: file.mimeType ?? null } : {}),
+        },
+      });
+    });
+    // El archivo reemplazado ya no lo referencia nadie: se borra (best-effort,
+    // un fallo del storage no deshace la edición).
+    if (key && current.storageKey && current.storageKey !== key) {
+      await deleteObject(current.storageKey).catch(() => undefined);
+    }
     return this.get(actor, id);
   }
 
@@ -301,6 +376,11 @@ export class MuelleQuotationsService {
         totalPrice: decimalToNumber(option.totalPrice),
         deliveryDays: option.deliveryDays,
         notes: option.notes,
+        items: option.items.map((line) => ({
+          quotationItemId: line.quotationItemId,
+          unitPrice: decimalToNumber(line.unitPrice),
+          notes: line.notes,
+        })),
         hasFile: Boolean(option.storageKey),
         fileName: option.fileName,
         createdAt: option.createdAt,

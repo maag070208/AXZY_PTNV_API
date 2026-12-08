@@ -87,6 +87,7 @@ export interface ScheduleOvertimeSummary {
  * - `ABSENCE` falta: día laboral pasado sin checadas
  * - `INCOMPLETE` checada sin pareja (entrada sin salida o salida sin entrada)
  * - `REST` descanso · `REST_WORKED` descanso trabajado
+ * - `VACATION` · `PERMISSION` · `SICK` justificados por el rol semanal (no son falta ni suman horas)
  * - `NO_INFO` sin información: sin vínculo al reloj, o hoy todavía sin checadas
  * - `FUTURE` día que aún no llega
  */
@@ -97,6 +98,9 @@ export type WeeklyAttendanceDayStatus =
   | "INCOMPLETE"
   | "REST"
   | "REST_WORKED"
+  | "VACATION"
+  | "PERMISSION"
+  | "SICK"
   | "NO_INFO"
   | "FUTURE";
 
@@ -136,6 +140,10 @@ export interface WeeklyAttendanceTotals {
   missingMin: number;
   absences: number;
   incompleteDays: number;
+  /** Días justificados por el rol semanal. */
+  vacationDays: number;
+  permissionDays: number;
+  sickDays: number;
   /** Días con trabajo (normal, con extra, incompleto o descanso trabajado). */
   workedDays: number;
 }
