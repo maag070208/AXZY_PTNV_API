@@ -44,6 +44,7 @@ export class MuelleAdminService {
         isPurchasing: flags?.isPurchasing ?? false,
         isDirection: flags?.isDirection ?? false,
         isAdmin: isMuelleAdmin(user.role, flags?.isAdmin),
+        isSystemAdmin: user.role === "ADMIN",
       };
     });
   }
@@ -93,6 +94,7 @@ export class MuelleAdminService {
       isPurchasing: roles.isPurchasing,
       isDirection: roles.isDirection,
       isAdmin: isMuelleAdmin(user.role, roles.isAdmin),
+      isSystemAdmin: user.role === "ADMIN",
     };
   }
 

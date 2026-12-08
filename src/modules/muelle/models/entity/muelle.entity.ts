@@ -59,6 +59,8 @@ export interface MuellePersonRow {
   isPurchasing: boolean;
   isDirection: boolean;
   isAdmin: boolean;
+  /** ADMIN del sistema: es admin de Muelle siempre; la bandera no se lo quita. */
+  isSystemAdmin: boolean;
 }
 
 export interface MuelleAnnouncementRow {
