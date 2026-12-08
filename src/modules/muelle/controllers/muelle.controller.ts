@@ -80,10 +80,11 @@ export class MuelleController {
 
   summary = async (_req: Request, res: Response) => {
     const actor = actorOf(res);
-    const [announcements, announcementsCount, orders, quotations, area, manuals] =
+    const [announcements, announcementsCount, announcementsThisWeek, orders, quotations, area, manuals] =
       await Promise.all([
         this.announcements.recent(actor, 4),
         this.announcements.count(actor),
+        this.announcements.countThisWeek(),
         this.orders.summary(actor),
         this.quotations.summary(actor),
         this.orders.areaPanel(actor),
@@ -93,6 +94,7 @@ export class MuelleController {
       announcements,
       counts: {
         announcements: announcementsCount,
+        announcementsThisWeek,
         myOrders: orders.myOrdersCount,
         toSign: orders.toSign.count,
         myQuotations: quotations.myOpen,

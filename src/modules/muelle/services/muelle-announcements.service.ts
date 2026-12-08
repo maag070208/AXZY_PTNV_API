@@ -53,6 +53,12 @@ export class MuelleAnnouncementsService {
     return this.db.muelleAnnouncement.count();
   }
 
+  /** Avisos publicados en los últimos 7 días ("N nuevos esta semana"). */
+  countThisWeek(): Promise<number> {
+    const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+    return this.db.muelleAnnouncement.count({ where: { createdAt: { gte: since } } });
+  }
+
   async recent(actor: MuelleActor, take = 5): Promise<MuelleAnnouncementRow[]> {
     const rows = await this.db.muelleAnnouncement.findMany({
       select,
