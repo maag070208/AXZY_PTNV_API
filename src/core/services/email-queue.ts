@@ -170,6 +170,13 @@ const loadAttachments = async (
 
 /** Espera mínima tras un rate limit, y pausa global del worker hasta entonces. */
 const RATE_LIMIT_MIN_WAIT_MS = 5_000;
+
+// Caducidad: un PENDING sin movimiento en 24 h ya no es oportuno
+// (avisos atrasados). Se cancela en vez de enviarse, para que nunca salga
+// un lote viejo de golpe (p. ej. tras configurar el proveedor o actualizar).
+const STALE_AFTER_MS = 24 * 60 * 60 * 1000;
+const STALE_REASON = "Caducado: llevaba más de 24 h sin enviarse";
+
 let pausedUntil = 0;
 
 /**
@@ -278,6 +285,10 @@ async function withConcurrency<T>(items: T[], limit: number, fn: (item: T) => Pr
 
 const poll = async (): Promise<void> => {
   if (Date.now() < pausedUntil) return;
+  await prismaClient.emailLog.updateMany({
+    where: { status: "PENDING", updatedAt: { lt: new Date(Date.now() - STALE_AFTER_MS) } },
+    data: { status: "CANCELLED", lastError: STALE_REASON, nextAttemptAt: null },
+  });
   const rows = await prismaClient.emailLog.findMany({
     where: {
       status: "PENDING",
