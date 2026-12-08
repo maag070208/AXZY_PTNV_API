@@ -41,6 +41,15 @@ const Base64FileSchema = z.object({
 
 export type MuelleFileInput = z.infer<typeof Base64FileSchema>;
 
+/** Lista de avisos: búsqueda, pestaña, área y página (todo opcional). */
+export const MuelleAnnouncementListDto = z.object({
+  q: z.string().trim().max(120).optional(),
+  scope: z.enum(["all", "pinned", "hotel", "mine"]).default("all"),
+  departmentId: z.string().trim().min(1).max(64).optional(),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(5).max(50).default(20),
+});
+
 export const MuelleAnnouncementCreateDto = z.object({
   title: z.string().trim().min(1).max(160),
   body: z.string().trim().min(1).max(5000),

@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { HttpError } from "@core/middlewares/error.middleware";
 import {
   MuelleAnnouncementCreateDto,
+  MuelleAnnouncementListDto,
   MuelleAnnouncementUpdateDto,
   MuelleDepartmentBudgetDto,
   MuelleManualCreateDto,
@@ -126,8 +127,9 @@ export class MuelleController {
 
   // --- Avisos -----------------------------------------------------------------
 
-  listAnnouncements = async (_req: Request, res: Response) => {
-    res.json(await this.announcements.list(actorOf(res)));
+  listAnnouncements = async (req: Request, res: Response) => {
+    const input = MuelleAnnouncementListDto.parse(req.query);
+    res.json(await this.announcements.list(actorOf(res), input));
   };
 
   createAnnouncement = async (req: Request, res: Response) => {

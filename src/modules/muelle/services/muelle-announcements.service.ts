@@ -1,10 +1,16 @@
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { HttpError } from "@core/middlewares/error.middleware";
 import type {
   MuelleAnnouncementCreateInput,
   MuelleAnnouncementUpdateInput,
 } from "../models/dto/muelle.dto";
-import type { MuelleActor, MuelleAnnouncementRow } from "../models/entity/muelle.entity";
+import type {
+  MuelleActor,
+  MuelleAnnouncementPage,
+  MuelleAnnouncementQuery,
+  MuelleAnnouncementRow,
+  MuelleAnnouncementScope,
+} from "../models/entity/muelle.entity";
 import { MuelleRolesService } from "./muelle-roles.service";
 
 const select = {
@@ -39,14 +45,74 @@ export class MuelleAnnouncementsService {
     private readonly roles: MuelleRolesService
   ) {}
 
-  async list(actor: MuelleActor): Promise<MuelleAnnouncementRow[]> {
-    // Los avisos son públicos para todo el hotel; el área solo dice quién lo publica.
-    const rows = await this.db.muelleAnnouncement.findMany({
-      select,
-      orderBy: [{ pinned: "desc" }, { createdAt: "desc" }],
-      take: 200,
-    });
-    return rows.map((row) => this.toRow(actor, row));
+  /**
+   * Avisos por página, con búsqueda y filtros del lado del servidor: aguanta
+   * cientos de avisos sin mandarlos todos. Fijados primero, luego los más nuevos.
+   */
+  async list(actor: MuelleActor, query: MuelleAnnouncementQuery): Promise<MuelleAnnouncementPage> {
+    const page = Math.max(1, query.page);
+    const pageSize = Math.min(50, Math.max(5, query.pageSize));
+    const q = query.q?.trim();
+    const search: Prisma.MuelleAnnouncementWhereInput = q
+      ? {
+          OR: [
+            { title: { contains: q, mode: "insensitive" } },
+            { body: { contains: q, mode: "insensitive" } },
+          ],
+        }
+      : {};
+    const scopeWhere = (scope: MuelleAnnouncementScope): Prisma.MuelleAnnouncementWhereInput => {
+      if (scope === "pinned") return { pinned: true };
+      if (scope === "hotel") return { departmentId: null };
+      if (scope === "mine") return { departmentId: actor.departmentId ?? "__none__" };
+      return {};
+    };
+    const area: Prisma.MuelleAnnouncementWhereInput = query.departmentId ? { departmentId: query.departmentId } : {};
+    const where: Prisma.MuelleAnnouncementWhereInput = { AND: [search, scopeWhere(query.scope), area] };
+
+    const [rows, total, pinned, hotel, mine, all, byArea] = await Promise.all([
+      this.db.muelleAnnouncement.findMany({
+        select,
+        where,
+        orderBy: [{ pinned: "desc" }, { createdAt: "desc" }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      this.db.muelleAnnouncement.count({ where }),
+      // Conteos de cada pestaña con la búsqueda actual (sin el filtro de área).
+      this.db.muelleAnnouncement.count({ where: { AND: [search, scopeWhere("pinned")] } }),
+      this.db.muelleAnnouncement.count({ where: { AND: [search, scopeWhere("hotel")] } }),
+      actor.departmentId
+        ? this.db.muelleAnnouncement.count({ where: { AND: [search, scopeWhere("mine")] } })
+        : Promise.resolve(0),
+      this.db.muelleAnnouncement.count({ where: search }),
+      this.db.muelleAnnouncement.groupBy({
+        by: ["departmentId"],
+        where: { AND: [search, scopeWhere(query.scope), { departmentId: { not: null } }] },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const areaIds = byArea.map((row) => row.departmentId).filter((id): id is string => Boolean(id));
+    const names = areaIds.length
+      ? await this.db.department.findMany({ where: { id: { in: areaIds } }, select: { id: true, name: true } })
+      : [];
+    const nameOf = new Map(names.map((row) => [row.id, row.name]));
+
+    return {
+      items: rows.map((row) => this.toRow(actor, row)),
+      total,
+      page,
+      pageSize,
+      counts: { all, pinned, hotel, mine },
+      areas: byArea
+        .map((row) => ({
+          departmentId: row.departmentId as string,
+          name: nameOf.get(row.departmentId as string) ?? "—",
+          count: row._count._all,
+        }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    };
   }
 
   count(_actor: MuelleActor): Promise<number> {

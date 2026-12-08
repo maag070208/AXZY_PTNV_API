@@ -63,6 +63,27 @@ export interface MuellePersonRow {
   isSystemAdmin: boolean;
 }
 
+export type MuelleAnnouncementScope = "all" | "pinned" | "hotel" | "mine";
+
+export interface MuelleAnnouncementQuery {
+  q?: string;
+  scope: MuelleAnnouncementScope;
+  departmentId?: string;
+  page: number;
+  pageSize: number;
+}
+
+export interface MuelleAnnouncementPage {
+  items: MuelleAnnouncementRow[];
+  total: number;
+  page: number;
+  pageSize: number;
+  /** Conteo de cada pestaña con la búsqueda actual. */
+  counts: { all: number; pinned: number; hotel: number; mine: number };
+  /** Áreas con avisos (para filtrar), según la búsqueda y la pestaña. */
+  areas: { departmentId: string; name: string; count: number }[];
+}
+
 export interface MuelleAnnouncementRow {
   id: string;
   title: string;
