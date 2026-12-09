@@ -2,7 +2,13 @@ import { Request, Response } from "express";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { parseTableParams, paginatedTable } from "@core/utils/table";
 import { AccessService } from "../services/access.service";
-import { AccessReportService } from "../services/access-report.service";
+import type { ITDataTableFetchParams } from "@core/utils/table";
+
+/** Reporte de entradas/salidas (reloj + QR): ver `withAccessScans`. */
+interface AccessReportProvider {
+  report(params: ITDataTableFetchParams): Promise<unknown>;
+  reportExport(params: ITDataTableFetchParams): Promise<unknown>;
+}
 import {
   AccessEventCreateSchema,
   AccessEventVoidDto,
@@ -42,7 +48,7 @@ const parseReportParams = (body: unknown) => {
 export class AccessController {
   constructor(
     private readonly service: AccessService,
-    private readonly reportService: AccessReportService
+    private readonly reportService: AccessReportProvider
   ) {}
 
   lookup = async (req: Request, res: Response): Promise<void> => {

@@ -103,8 +103,13 @@ export class TimeClockReportService {
     const widen = filters.widen === true || filters.widen === "true";
     const range = await this.resolveRange(filters);
     const includeInactive = filters.includeInactive === true || filters.includeInactive === "true";
+    // `withAccess`: también cuentan los escaneos del QR del guardia (Bitácora). Solo
+    // lo piden los reportes de entradas/salidas; pre nómina y horas extra no.
+    const withAccess = filters.withAccess === true || filters.withAccess === "true";
     const fromAttendance = await this.onlyAttendanceClocks();
-    const people = this.filter(await this.universe(range, includeInactive, fromAttendance), filters);
+    const universe = await this.universe(range, includeInactive, fromAttendance);
+    if (withAccess) await this.addAccessPeople(universe, range);
+    const people = this.filter(universe, filters);
 
     const numbers = people.flatMap((p) => p.clockNumbers);
     const punches =
@@ -126,6 +131,14 @@ export class TimeClockReportService {
             select: { employeeNumber: true, occurredAt: true },
           });
 
+    const scans = withAccess
+      ? await this.accessScans(
+          people.filter((p) => p.linked).map((p) => p.id),
+          new Date(range.start.getTime() - LOOKBACK_DAYS * MS_PER_DAY),
+          new Date(range.end.getTime() + MS_PER_DAY)
+        )
+      : new Map<string, Date[]>();
+
     const byNumber = new Map<string, Date[]>();
     for (const c of punches) {
       const list = byNumber.get(c.employeeNumber);
@@ -139,8 +152,9 @@ export class TimeClockReportService {
     const rows: TimeClockReportSessionRow[] = [];
     const totals = { withRecords: 0, inSite: 0, minutes: 0, incidents: 0 };
     for (const person of people) {
-      const instants = person.clockNumbers
-        .flatMap((n) => byNumber.get(n) ?? [])
+      // Reloj y QR van a la misma línea de tiempo: el tipo del QR (entrada/salida)
+      // se ignora y todo se alterna por orden, igual que las checadas del reloj.
+      const instants = [...person.clockNumbers.flatMap((n) => byNumber.get(n) ?? []), ...(scans.get(person.id) ?? [])]
         .sort((a, b) => a.getTime() - b.getTime());
       const matched = this.match(person.id, instants, duplicateMs, range);
       const sessions = matched.filter((s) => this.inWindow(s, range));
@@ -257,6 +271,37 @@ export class TimeClockReportService {
     }));
 
     return [...linkedCount, ...fromClock];
+  }
+
+  /**
+   * Agrega al universo a quien se registró con el QR del guardia en el periodo
+   * aunque no esté vinculado a un reloj (mismo trato que un vinculado).
+   */
+  private async addAccessPeople(universe: Person[], range: ReportRange): Promise<void> {
+    const known = new Set(universe.map((p) => p.id));
+    const scanned = await this.db.accessEvent.findMany({
+      where: { voidedAt: null, occurredAt: { gte: range.start, lt: range.end } },
+      distinct: ["employeeId"],
+      select: { employeeId: true },
+    });
+    const missing = scanned.map((e) => e.employeeId).filter((id) => !known.has(id));
+    if (missing.length === 0) return;
+    const users = await this.db.user.findMany({ where: { id: { in: missing } }, select: universeSelect });
+    for (const user of users) {
+      universe.push({ ...user, linked: true, clockNumbers: [] });
+    }
+  }
+
+  /** Instantes de los escaneos QR no anulados de `[from, to)`, por usuario. */
+  private async accessScans(userIds: string[], from: Date, to: Date): Promise<Map<string, Date[]>> {
+    const byUser = new Map<string, Date[]>();
+    if (userIds.length === 0) return byUser;
+    const events = await this.db.accessEvent.findMany({
+      where: { employeeId: { in: userIds }, voidedAt: null, occurredAt: { gte: from, lt: to } },
+      select: { employeeId: true, occurredAt: true },
+    });
+    for (const e of events) byUser.set(e.employeeId, [...(byUser.get(e.employeeId) ?? []), e.occurredAt]);
+    return byUser;
   }
 
   /** Nombre más reciente de cada número en el reloj. */
@@ -386,3 +431,20 @@ export class TimeClockReportService {
     return sort?.direction === "desc" ? sorted.reverse() : sorted;
   }
 }
+
+/**
+ * Reporte de entradas/salidas con las checadas del reloj Y los escaneos del QR
+ * del guardia en una sola línea de tiempo (Bitácora → Reporte de entradas y
+ * salidas). Mismo contrato que `/access/report`.
+ */
+export const withAccessScans = (report: TimeClockReportService) => {
+  const combined = (params: ITDataTableFetchParams): ITDataTableFetchParams => ({
+    ...params,
+    filters: { ...params.filters, withAccess: true },
+  });
+  return {
+    report: (params: ITDataTableFetchParams) => report.report(combined(params)),
+    reportExport: (params: ITDataTableFetchParams) => report.reportExport(combined(params)),
+    sessions: (params: ITDataTableFetchParams) => report.sessions(combined(params)),
+  };
+};

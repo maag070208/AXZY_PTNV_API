@@ -1,7 +1,6 @@
 import { prismaClient } from "@core/config/database";
 import type { AuditLogger } from "@modules/users/services/user.service";
-import { TimeClockReportService } from "@modules/time-clock/services/time-clock-report.service";
-import { AccessReportService } from "@modules/access/services/access-report.service";
+import { TimeClockReportService, withAccessScans } from "@modules/time-clock/services/time-clock-report.service";
 import { ScheduleService } from "./services/schedule.service";
 import { WeeklyAttendanceService } from "./services/weekly-attendance.service";
 import { PeopleAttendanceService } from "./services/people-attendance.service";
@@ -25,7 +24,8 @@ export const createSchedulesModule = (deps: SchedulesModuleDeps = {}) => {
   const service = new ScheduleService(prismaClient, timeClockReport, deps.sysConfig, deps.audit);
   const weeklyAttendance = new WeeklyAttendanceService(prismaClient, timeClockReport, deps.sysConfig);
   const peopleAttendance = new PeopleAttendanceService(
-    { TIME_CLOCK: timeClockReport, ACCESS: new AccessReportService(prismaClient, deps.sysConfig) },
+    // ACCESS (Bitácora): reloj + QR del guardia en la misma línea de tiempo.
+    { TIME_CLOCK: timeClockReport, ACCESS: withAccessScans(timeClockReport) },
     prismaClient
   );
   const payrollReview = new PayrollReviewService(prismaClient, deps.audit);
