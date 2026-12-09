@@ -19,7 +19,6 @@ import { createSchedulesModule } from "./schedules";
 import { createKitchenModule } from "./kitchen";
 import { createTimeClockModule } from "./time-clock";
 import { shouldAutoEnroll, runAutoEnroll } from "./time-clock/services/clock-auto-enroll";
-import { staffRoleKeys } from "@core/permissions";
 import { createHotelModule } from "./hotel-store";
 import { createSuppliersModule } from "./suppliers";
 import { createMuelleModule } from "./muelle";
@@ -50,7 +49,7 @@ const { router: notificationRouter, service: notificationService } = createNotif
 // POST /users pasa por aquí (nómina y "crear empleado" del reloj ya dan de alta
 // por su cuenta). `timeClockPeople` se arma más abajo; se usa al atender la petición.
 const userRouter = createUserModule(auditPort.createLog, notificationService, async (user, actorId) => {
-  if (!shouldAutoEnroll(user, staffRoleKeys())) return null;
+  if (!shouldAutoEnroll(user)) return null;
   return runAutoEnroll(() => timeClockPeople.employeeClockAltaAll(user.id, actorId));
 });
 const {

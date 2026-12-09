@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
-import { scopeOf, staffRoleKeys, withinScope, type UserPermissions } from "@core/permissions";
+import { personnelWhere, scopeOf, withinScope, type UserPermissions } from "@core/permissions";
 import {
   assertDateKey,
   localDateKey,
@@ -102,7 +102,7 @@ export class ScheduleRosterService {
         where: {
           AND: [
             {
-              role: { in: staffRoleKeys() },
+              ...personnelWhere(),
               active: true,
               employeeNumber: { not: null },
             },

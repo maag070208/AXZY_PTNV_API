@@ -1,7 +1,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
-import { staffRoleKeys } from "@core/permissions";
+import { personnelWhere } from "@core/permissions";
 import { systemLanguage, t, type Language } from "@core/i18n";
 import { broadcastToUser } from "@core/services/ably";
 import { enqueueEmail } from "@core/services/email-queue";
@@ -9,7 +9,6 @@ import type { NotificationPort } from "@modules/notifications";
 import { documentTypeAppliesTo } from "./document-type-scope";
 
 /** Roles con expediente de personal (los que RH da de alta). */
-const personalRoles = (): string[] => staffRoleKeys();
 
 /**
  * Datos personales que RH necesita en el expediente. Las claves son las
@@ -95,7 +94,7 @@ export class EmployeeRecordsService {
         include: { scopes: { select: { departmentId: true, subareaId: true } } },
       }),
       this.db.user.findMany({
-        where: { role: { in: personalRoles() }, active: true, ...where },
+        where: { AND: [personnelWhere(), { active: true }, where] },
         select: personSelect,
         orderBy: { name: "asc" },
       }),

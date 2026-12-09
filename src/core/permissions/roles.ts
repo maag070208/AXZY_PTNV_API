@@ -1,4 +1,4 @@
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 
 /**
  * Catálogo de roles del sistema. Hasta la Fase 1 los roles eran el enum Prisma
@@ -107,6 +107,19 @@ export const staffRoleKeys = (): string[] => {
   if (roles.length === 0) return [...DEFAULT_STAFF_ROLE_KEYS];
   return roles.filter((r) => r.active && r.staff).map((r) => r.key);
 };
+
+/**
+ * ¿Es personal (checador, prenómina, expediente, rol semanal)? Quien tiene un
+ * rol de personal O número de empleado: un ADMIN/RH que también es empleado
+ * (tiene número) sí cuenta; las cuentas de sistema sin número quedan fuera.
+ */
+export const isPersonnel = (user: { role: string; employeeNumber?: string | null }): boolean =>
+  !!user.employeeNumber?.trim() || staffRoleKeys().includes(user.role);
+
+/** Filtro Prisma equivalente a `isPersonnel` (combinar con `AND`, usa `OR`). */
+export const personnelWhere = (): Prisma.UserWhereInput => ({
+  OR: [{ role: { in: staffRoleKeys() } }, { employeeNumber: { not: null } }],
+});
 
 /** Lee `roles` y deja la cache cargada. */
 export const loadRolesFromDb = async (db: PrismaClient): Promise<void> => {

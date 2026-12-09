@@ -30,6 +30,8 @@ export {
   roleKeys,
   definitionOfRole,
   staffRoleKeys,
+  isPersonnel,
+  personnelWhere,
   DEFAULT_ROLE_KEY,
   DEFAULT_STAFF_ROLE_KEYS,
   type RoleDefinition,

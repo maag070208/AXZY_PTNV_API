@@ -3,7 +3,7 @@ import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { localDateKey, resolveTimezone } from "@core/utils/timezone";
 import { toUtcDate } from "@modules/schedules/services/workday-rules";
-import { staffRoleKeys } from "@core/permissions";
+import { personnelWhere, staffRoleKeys, roleKeys } from "@core/permissions";
 import { paginatedQuery } from "@core/db/table";
 import {
   filterBool,
@@ -26,7 +26,6 @@ import type {
  * operación/administración, no expedientes de personal; el roster sale de los
  * roles marcados `staff` en `/roles`.
  */
-const personalRoles = (): string[] => staffRoleKeys();
 
 const toDateOrNull = (value: string | null | undefined): Date | null | undefined => {
   if (value === undefined) return undefined;
@@ -37,20 +36,19 @@ export class EmployeeProfileService {
   constructor(private readonly db: PrismaClient = prismaClient) {}
 
   async stats() {
-    const roles = personalRoles();
     const byRole = await this.db.user.groupBy({
       by: ["role"],
       _count: { _all: true },
-      where: { role: { in: roles } },
+      where: personnelWhere(),
     });
 
     const byRoleCount: Record<string, number> = {};
-    for (const key of roles) byRoleCount[key] = 0;
+    for (const key of staffRoleKeys()) byRoleCount[key] = 0;
     for (const row of byRole) byRoleCount[row.role] = row._count._all;
 
     const total = byRole.reduce((acc, row) => acc + row._count._all, 0);
     const active = await this.db.user.count({
-      where: { role: { in: roles }, active: true },
+      where: { AND: [personnelWhere(), { active: true }] },
     });
 
     return { total, active, inactive: total - active, roles: byRoleCount };
@@ -61,7 +59,9 @@ export class EmployeeProfileService {
     // `name` solo guarda el primer nombre: la búsqueda por nombre cubre los 4 campos.
     const nameFilter = filterText(filters, "name");
     const where: Prisma.UserWhereInput = {
-      role: filterEnum(filters, "role", personalRoles()) ?? { in: personalRoles() },
+      // Personal = rol de personal o número de empleado (ADMIN/RH empleados incluidos).
+      AND: [personnelWhere()],
+      role: filterEnum(filters, "role", roleKeys()),
       ...(nameFilter
         ? {
             OR: [

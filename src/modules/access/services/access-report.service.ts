@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
-import { staffRoleKeys } from "@core/permissions";
+import { personnelWhere } from "@core/permissions";
 import { ci, paginatedTable, type ITDataTableFetchParams, type TableFilters } from "@core/utils/table";
 import {
   localDateKey,
@@ -24,7 +24,6 @@ import type {
 } from "../models/entity/access.entity";
 
 /** Roles que forman el roster de personal (los marcados `staff` en `/roles`). */
-const personalRoles = (): string[] => staffRoleKeys();
 
 /**
  * Días de lookback para cargar eventos previos al periodo. Sin esto, una
@@ -285,7 +284,7 @@ export class AccessReportService {
   ): Promise<UniverseUser[]> {
     const roster = await this.db.user.findMany({
       where: {
-        role: { in: personalRoles() },
+        AND: [personnelWhere()],
         ...(includeInactive ? {} : { active: true }),
       },
       select: universeSelect,

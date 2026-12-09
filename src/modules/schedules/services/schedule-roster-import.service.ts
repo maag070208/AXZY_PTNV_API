@@ -3,7 +3,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import * as XLSX from "xlsx";
 import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
-import { scopeOf, staffRoleKeys, withinScope, type UserPermissions } from "@core/permissions";
+import { personnelWhere, scopeOf, withinScope, type UserPermissions } from "@core/permissions";
 import { assertDateKey } from "@core/utils/timezone";
 import type { AuditLogger } from "@modules/users/services/user.service";
 import {
@@ -266,7 +266,7 @@ export class ScheduleRosterImportService {
     const numbers = [...new Set(rows.map((r) => r.employeeNumber.trim()).filter(Boolean))];
     const [users, schedules] = await Promise.all([
       db.user.findMany({
-        where: { role: { in: staffRoleKeys() }, active: true, employeeNumber: { in: numbers } },
+        where: { AND: [personnelWhere(), { active: true, employeeNumber: { in: numbers } }] },
         select: { id: true, name: true, employeeNumber: true, department: { select: { id: true, name: true } } },
       }),
       db.schedule.findMany({ include: { days: true } }),
@@ -338,7 +338,8 @@ export class ScheduleRosterImportService {
       this.db.user.findMany({
         where: {
           AND: [
-            { role: { in: staffRoleKeys() }, active: true, employeeNumber: { not: null } },
+            personnelWhere(),
+            { active: true, employeeNumber: { not: null } },
             ...(dept ? [{ departmentId: dept }] : []),
           ],
         },

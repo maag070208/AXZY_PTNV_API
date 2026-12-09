@@ -10,10 +10,9 @@ export const AUTO_ENROLL_TIMEOUT_MS = 25_000;
  * Decide si un usuario recién creado se da de alta en los relojes: debe tener
  * número de empleado y ser personal (mismo universo que Personal).
  */
-export const shouldAutoEnroll = (
-  user: { role: string; employeeNumber?: string | null },
-  staffRoles: string[]
-): boolean => !!user.employeeNumber?.trim() && staffRoles.includes(user.role);
+export const shouldAutoEnroll = (user: { role: string; employeeNumber?: string | null }): boolean =>
+  // Con número de empleado ya es personal (ver `isPersonnel`), sea cual sea su rol.
+  !!user.employeeNumber?.trim();
 
 /**
  * Corre el alta con un tope de tiempo y NUNCA lanza: si falla o tarda de más,

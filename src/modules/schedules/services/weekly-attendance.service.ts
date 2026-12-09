@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
-import { staffRoleKeys } from "@core/permissions";
+import { personnelWhere } from "@core/permissions";
 import {
   assertDateKey,
   localDateKey,
@@ -26,7 +26,6 @@ type SysConfigReader = (key: string) => Promise<string | null>;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /** Roles con expediente de personal (los que checan y cobran tiempo extra). */
-const personalRoles = (): string[] => staffRoleKeys();
 
 /** Incidencias que dejan el día incompleto (la entrada abierta de hoy es "en sitio", no incompleta). */
 const INCOMPLETE_INCIDENTS = new Set(["ENTRY_WITHOUT_EXIT", "EXIT_WITHOUT_ENTRY"]);
@@ -121,7 +120,7 @@ export class WeeklyAttendanceService {
 
     const people = (await this.db.user.findMany({
       where: {
-        role: { in: personalRoles() },
+        AND: [personnelWhere()],
         ...(params.departmentId && { departmentId: params.departmentId }),
         // Externos (fuera de nómina) no entran a la pre-nómina.
         payrollType: { not: "EXTERNAL" },
