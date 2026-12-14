@@ -97,6 +97,25 @@ export const totalOf = (items: { quantity: number; unitPrice?: number | null }[]
       100
   ) / 100;
 
+/** v3: Compras cotiza, elige y envía a Dirección solo mientras está en `pending_purchasing`. */
+export const canManagePurchaseQuotes = (
+  actor: MuelleActorFlags,
+  order: Pick<MuelleOrderRules, "status">
+): boolean => actor.isPurchasing && order.status === "pending_purchasing";
+
+/** v3: el área confirma que recibió; lo puede hacer el solicitante o un jefe/gerente de esa área. */
+export const canConfirmReceipt = (
+  actor: MuelleActorFlags,
+  order: MuelleOrderRules
+): boolean =>
+  order.status === "fulfilled" &&
+  (actor.id === order.requesterId ||
+    (isAreaApprover(actor) && actor.departmentId === order.departmentId));
+
+/** Texto de la firma de Compras al enviar a Dirección (v3). */
+export const bestOptionText = (supplierName: string, totalPrice: number): string =>
+  `Mejor opción: ${supplierName} · $${totalPrice.toFixed(2)}`;
+
 /** Folio `OC-0001`; el número es el consecutivo. */
 export const folioOf = (consecutive: number): string => `OC-${String(consecutive).padStart(4, "0")}`;
 

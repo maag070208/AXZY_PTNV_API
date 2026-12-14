@@ -8,6 +8,7 @@ export type MuelleOrderEvent =
   | "approved"
   | "rejected"
   | "fulfilled"
+  | "received"
   | "cancelled";
 
 interface NotifyOrder {
@@ -78,6 +79,11 @@ export class MuelleNotifier {
       return [order.requesterId, ...(await this.roles.peopleWith("isPurchasing"))];
     }
 
+    if (event === "received") {
+      // v3: el área confirmó; avisa a Compras, que la compró.
+      return this.roles.peopleWith("isPurchasing");
+    }
+
     if (event === "rejected" || event === "fulfilled" || event === "cancelled") {
       return [order.requesterId];
     }
@@ -103,6 +109,35 @@ export class MuelleNotifier {
         }).catch(() => undefined);
       }
 
+  }
+
+  /** v3: mensaje nuevo en el buzón. Nunca incluye quién lo envió (anónimo real). */
+  async notifyFeedback(folio: string): Promise<void> {
+    try {
+      const recipients = [
+        ...(await this.roles.peopleWith("isFeedbackReviewer")),
+        ...(await this.roles.peopleWith("isDirection")),
+      ];
+      if (recipients.length === 0) return;
+      const lng = await systemLanguage();
+      const title = t("muelle.notifications.feedback_new", { folio }, lng);
+      await this.deliver([...new Set(recipients)], title, t("muelle.notifications.feedback_detail", {}, lng));
+    } catch {
+      // Best-effort: el mensaje ya quedó guardado.
+    }
+  }
+
+  /** v3: encuesta nueva para quienes deben contestarla (su área, o todo el hotel). */
+  async notifySurvey(title: string, departmentId: string | null): Promise<void> {
+    try {
+      const recipients = await this.roles.activeUserIds(departmentId);
+      if (recipients.length === 0) return;
+      const lng = await systemLanguage();
+      const text = t("muelle.notifications.survey_new", { title }, lng);
+      await this.deliver(recipients, text, t("muelle.notifications.survey_detail", {}, lng));
+    } catch {
+      // Best-effort: la encuesta ya quedó publicada.
+    }
   }
 
   /** Avisos de cotización: pedida (para Compras) y lista (para quien la pidió). */

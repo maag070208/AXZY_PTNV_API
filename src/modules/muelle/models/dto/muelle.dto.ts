@@ -19,6 +19,7 @@ export const MUELLE_STATUSES = [
   "pending_direction",
   "authorized",
   "fulfilled",
+  "received",
   "rejected",
   "cancelled",
 ] as const;
@@ -198,6 +199,22 @@ export const MuelleOrderRejectDto = z.object({
 });
 export type MuelleOrderRejectInput = z.infer<typeof MuelleOrderRejectDto>;
 
+/** v3: Compras agrega una cotización dentro de la requisición. */
+export const MuellePurchaseQuoteCreateDto = z.object({
+  supplierName: z.string().trim().min(1).max(120),
+  totalPrice: z.number().positive().max(999_999_999_999),
+  deliveryDays: z.number().int().min(0).max(365).nullable().optional(),
+  notes: z.string().trim().max(500).optional(),
+});
+export type MuellePurchaseQuoteCreateInput = z.infer<typeof MuellePurchaseQuoteCreateDto>;
+
+/** v3: Compras registra el Nº de OC al comprar; proveedor y monto salen de la cotización elegida. */
+export const MuelleFulfillDto = z.object({
+  purchaseOrderNumber: z.string().trim().min(1).max(60),
+  comment: z.string().trim().max(500).optional(),
+});
+export type MuelleFulfillInput = z.infer<typeof MuelleFulfillDto>;
+
 export const MuellePersonRolesDto = z
   .object({
     isHead: z.boolean().optional(),
@@ -205,6 +222,7 @@ export const MuellePersonRolesDto = z
     isPurchasing: z.boolean().optional(),
     isDirection: z.boolean().optional(),
     isAdmin: z.boolean().optional(),
+    isFeedbackReviewer: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, { message: "EMPTY_UPDATE" });
 export type MuellePersonRolesInput = z.infer<typeof MuellePersonRolesDto>;

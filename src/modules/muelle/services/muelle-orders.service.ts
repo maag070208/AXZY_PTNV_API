@@ -2,7 +2,9 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { deleteObject, downloadObject, uploadObject } from "@core/services/storage";
 import type {
+  MuelleFulfillInput,
   MuelleOrderCreateInput,
+  MuellePurchaseQuoteCreateInput,
   MuelleStatus,
 } from "../models/dto/muelle.dto";
 import type {
@@ -18,7 +20,10 @@ import { MuelleNotifier } from "./muelle-notifier.service";
 import {
   MUELLE_NEXT_STATUS,
   MUELLE_OPEN_STATUSES,
+  bestOptionText,
+  canConfirmReceipt,
   canCreateOrder,
+  canManagePurchaseQuotes,
   creationSignatures,
   folioOf,
   initialStatusFor,
@@ -64,6 +69,21 @@ const rowSelect = {
 const detailSelect = {
   ...rowSelect,
   quotation: { select: { id: true, folio: true } },
+  purchaseOrderNumber: true,
+  receivedAt: true,
+  purchaseQuotes: {
+    select: {
+      id: true,
+      supplierName: true,
+      totalPrice: true,
+      deliveryDays: true,
+      notes: true,
+      chosen: true,
+      fileName: true,
+      createdAt: true,
+    },
+    orderBy: { createdAt: "asc" },
+  },
   justification: true,
   urgencyReason: true,
   items: {
@@ -351,6 +371,14 @@ export class MuelleOrdersService {
     const nextStatus = MUELLE_NEXT_STATUS[order.status as MuelleStatus];
     if (!nextStatus) throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
 
+    // v3: Compras no envía a Dirección sin una cotización elegida; su firma guarda la mejor opción.
+    let signatureComment = comment?.trim() || null;
+    if (order.status === "pending_purchasing") {
+      const chosen = await this.chosenPurchaseQuote(id);
+      if (!chosen) throw new HttpError(409, "MUELLE_QUOTE_REQUIRED");
+      signatureComment = bestOptionText(chosen.supplierName, decimalToNumber(chosen.totalPrice) ?? 0);
+    }
+
     await withSerializable(this.db, async (tx) => {
       const updated = await tx.muellePurchaseOrder.updateMany({
         where: { id, status: order.status },
@@ -363,7 +391,7 @@ export class MuelleOrdersService {
           step,
           action: "approved",
           personId: actor.id,
-          comment: comment?.trim() || null,
+          comment: signatureComment,
         },
       });
     });
@@ -405,7 +433,7 @@ export class MuelleOrdersService {
     return detail;
   }
 
-  async fulfill(actor: MuelleActor, id: string, comment?: string): Promise<MuelleOrderDetail> {
+  async fulfill(actor: MuelleActor, id: string, input: MuelleFulfillInput): Promise<MuelleOrderDetail> {
     const order = await this.db.muellePurchaseOrder.findUnique({
       where: { id },
       select: { status: true },
@@ -414,10 +442,18 @@ export class MuelleOrdersService {
     if (!actor.isPurchasing) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
     if (order.status !== "authorized") throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
 
+    // v3: proveedor y monto salen de la cotización elegida al comprar.
+    const chosen = await this.chosenPurchaseQuote(id);
+    const purchaseOrderNumber = input.purchaseOrderNumber.trim();
+
     await withSerializable(this.db, async (tx) => {
       const updated = await tx.muellePurchaseOrder.updateMany({
         where: { id, status: "authorized" },
-        data: { status: "fulfilled" },
+        data: {
+          status: "fulfilled",
+          purchaseOrderNumber,
+          ...(chosen ? { supplier: chosen.supplierName, total: chosen.totalPrice } : {}),
+        },
       });
       if (updated.count === 0) throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
       await tx.muellePurchaseOrderSignature.create({
@@ -426,7 +462,7 @@ export class MuelleOrdersService {
           step: "fulfilled",
           action: "fulfilled",
           personId: actor.id,
-          comment: comment?.trim() || null,
+          comment: input.comment?.trim() || `Nº de OC ${purchaseOrderNumber}`,
         },
       });
     });
@@ -466,6 +502,135 @@ export class MuelleOrdersService {
 
     const detail = await this.get(actor, id);
     await this.notifier.notify("cancelled", this.notifyPayload(detail));
+    return detail;
+  }
+
+  /** Cotización elegida de la orden (v3), si ya hay una. */
+  private async chosenPurchaseQuote(orderId: string) {
+    return this.db.muellePurchaseQuote.findFirst({
+      where: { purchaseOrderId: orderId, chosen: true },
+      select: { supplierName: true, totalPrice: true },
+    });
+  }
+
+  /** Compras cotiza solo mientras la orden está en `pending_purchasing`. */
+  private async assertCanQuote(actor: MuelleActor, id: string): Promise<void> {
+    const order = await this.db.muellePurchaseOrder.findUnique({
+      where: { id },
+      select: { status: true, departmentId: true },
+    });
+    if (!order) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
+    if (!actor.isPurchasing) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
+    if (!canManagePurchaseQuotes(actor, order)) {
+      throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
+    }
+  }
+
+  /**
+   * v3: Compras agrega una cotización. Si el proveedor no está en el catálogo se
+   * agrega solo; si está inactivo, no se puede cotizar. La primera queda elegida.
+   */
+  async addPurchaseQuote(
+    actor: MuelleActor,
+    id: string,
+    input: MuellePurchaseQuoteCreateInput
+  ): Promise<MuelleOrderDetail> {
+    await this.assertCanQuote(actor, id);
+    const supplierName = input.supplierName.trim();
+
+    await withSerializable(this.db, async (tx) => {
+      const existing = await tx.muellePurchaseQuote.count({ where: { purchaseOrderId: id } });
+      const found = await tx.muelleSupplier.findUnique({
+        where: { name: supplierName },
+        select: { id: true, active: true },
+      });
+      if (found && !found.active) throw new HttpError(409, "MUELLE_SUPPLIER_INACTIVE");
+      const supplierId =
+        found?.id ?? (await tx.muelleSupplier.create({ data: { name: supplierName }, select: { id: true } })).id;
+
+      await tx.muellePurchaseQuote.create({
+        data: {
+          purchaseOrderId: id,
+          supplierId,
+          supplierName,
+          totalPrice: round2(input.totalPrice),
+          deliveryDays: input.deliveryDays ?? null,
+          notes: input.notes?.trim() || null,
+          chosen: existing === 0,
+        },
+      });
+    });
+
+    return this.get(actor, id);
+  }
+
+  /** v3: Compras elige la mejor cotización; solo una queda elegida. */
+  async choosePurchaseQuote(actor: MuelleActor, id: string, quoteId: string): Promise<MuelleOrderDetail> {
+    await this.assertCanQuote(actor, id);
+    await withSerializable(this.db, async (tx) => {
+      const quote = await tx.muellePurchaseQuote.findFirst({
+        where: { id: quoteId, purchaseOrderId: id },
+        select: { id: true },
+      });
+      if (!quote) throw new HttpError(404, "MUELLE_QUOTE_NOT_FOUND");
+      await tx.muellePurchaseQuote.updateMany({ where: { purchaseOrderId: id }, data: { chosen: false } });
+      await tx.muellePurchaseQuote.update({ where: { id: quoteId }, data: { chosen: true } });
+    });
+    return this.get(actor, id);
+  }
+
+  /** v3: Compras quita una cotización; si era la elegida, la primera restante pasa a elegida. */
+  async removePurchaseQuote(actor: MuelleActor, id: string, quoteId: string): Promise<MuelleOrderDetail> {
+    await this.assertCanQuote(actor, id);
+    await withSerializable(this.db, async (tx) => {
+      const quote = await tx.muellePurchaseQuote.findFirst({
+        where: { id: quoteId, purchaseOrderId: id },
+        select: { id: true, chosen: true },
+      });
+      if (!quote) throw new HttpError(404, "MUELLE_QUOTE_NOT_FOUND");
+      await tx.muellePurchaseQuote.delete({ where: { id: quoteId } });
+      if (quote.chosen) {
+        const next = await tx.muellePurchaseQuote.findFirst({
+          where: { purchaseOrderId: id },
+          orderBy: { createdAt: "asc" },
+          select: { id: true },
+        });
+        if (next) await tx.muellePurchaseQuote.update({ where: { id: next.id }, data: { chosen: true } });
+      }
+    });
+    return this.get(actor, id);
+  }
+
+  /** v3: el área confirma que recibió lo comprado (`fulfilled` → `received`). */
+  async confirmReceipt(actor: MuelleActor, id: string, comment?: string): Promise<MuelleOrderDetail> {
+    const order = await this.db.muellePurchaseOrder.findUnique({
+      where: { id },
+      select: { id: true, status: true, requesterId: true, departmentId: true },
+    });
+    if (!order) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
+    if (!canConfirmReceipt(actor, order)) {
+      throw new HttpError(order.status === "fulfilled" ? 403 : 409, order.status === "fulfilled" ? "MUELLE_NOT_ALLOWED" : "MUELLE_ORDER_INVALID_STATE");
+    }
+
+    await withSerializable(this.db, async (tx) => {
+      const updated = await tx.muellePurchaseOrder.updateMany({
+        where: { id, status: "fulfilled" },
+        data: { status: "received", receivedAt: new Date() },
+      });
+      if (updated.count === 0) throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
+      await tx.muellePurchaseOrderSignature.create({
+        data: {
+          orderId: id,
+          step: "received",
+          action: "received",
+          personId: actor.id,
+          comment: comment?.trim() || null,
+        },
+      });
+    });
+
+    const detail = await this.get(actor, id);
+    await this.notifier.notify("received", this.notifyPayload(detail));
     return detail;
   }
 
@@ -629,6 +794,20 @@ export class MuelleOrdersService {
       canCancel: this.roles.canCancel(actor, row),
       myStep,
       quotation: row.quotation,
+      purchaseQuotes: row.purchaseQuotes.map((quote) => ({
+        id: quote.id,
+        supplierName: quote.supplierName,
+        totalPrice: decimalToNumber(quote.totalPrice) ?? 0,
+        deliveryDays: quote.deliveryDays,
+        notes: quote.notes,
+        chosen: quote.chosen,
+        fileName: quote.fileName,
+        createdAt: quote.createdAt,
+      })),
+      purchaseOrderNumber: row.purchaseOrderNumber,
+      receivedAt: row.receivedAt,
+      canQuote: canManagePurchaseQuotes(actor, row),
+      canConfirmReceipt: canConfirmReceipt(actor, row),
     };
   }
 

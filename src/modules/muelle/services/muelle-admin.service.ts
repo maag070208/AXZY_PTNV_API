@@ -22,7 +22,7 @@ export class MuelleAdminService {
         departmentId: true,
         department: { select: { name: true } },
         muelleRoles: {
-          select: { isHead: true, isManager: true, isPurchasing: true, isDirection: true, isAdmin: true },
+          select: { isHead: true, isManager: true, isPurchasing: true, isDirection: true, isAdmin: true, isFeedbackReviewer: true },
           take: 1,
         },
       },
@@ -43,6 +43,7 @@ export class MuelleAdminService {
         isManager: flags?.isManager ?? false,
         isPurchasing: flags?.isPurchasing ?? false,
         isDirection: flags?.isDirection ?? false,
+        isFeedbackReviewer: flags?.isFeedbackReviewer ?? false,
         isAdmin: isMuelleAdmin(user.role, flags?.isAdmin),
         isSystemAdmin: user.role === "ADMIN",
       };
@@ -64,6 +65,7 @@ export class MuelleAdminService {
         ...(input.isPurchasing !== undefined ? { isPurchasing: input.isPurchasing } : {}),
         ...(input.isDirection !== undefined ? { isDirection: input.isDirection } : {}),
         ...(input.isAdmin !== undefined ? { isAdmin: input.isAdmin } : {}),
+        ...(input.isFeedbackReviewer !== undefined ? { isFeedbackReviewer: input.isFeedbackReviewer } : {}),
       },
       create: {
         userId,
@@ -72,8 +74,9 @@ export class MuelleAdminService {
         isPurchasing: input.isPurchasing ?? false,
         isDirection: input.isDirection ?? false,
         isAdmin: input.isAdmin ?? false,
+        isFeedbackReviewer: input.isFeedbackReviewer ?? false,
       },
-      select: { isHead: true, isManager: true, isPurchasing: true, isDirection: true, isAdmin: true },
+      select: { isHead: true, isManager: true, isPurchasing: true, isDirection: true, isAdmin: true, isFeedbackReviewer: true },
     });
 
     // Datos del departamento para devolver la fila completa.
@@ -93,6 +96,7 @@ export class MuelleAdminService {
       isManager: roles.isManager,
       isPurchasing: roles.isPurchasing,
       isDirection: roles.isDirection,
+      isFeedbackReviewer: roles.isFeedbackReviewer,
       isAdmin: isMuelleAdmin(user.role, roles.isAdmin),
       isSystemAdmin: user.role === "ADMIN",
     };

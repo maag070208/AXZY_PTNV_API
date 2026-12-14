@@ -37,7 +37,7 @@ export class MuelleRolesService {
         departmentId: true,
         department: { select: { name: true } },
         muelleRoles: {
-          select: { isHead: true, isManager: true, isPurchasing: true, isDirection: true, isAdmin: true },
+          select: { isHead: true, isManager: true, isPurchasing: true, isDirection: true, isAdmin: true, isFeedbackReviewer: true },
           take: 1,
         },
       },
@@ -56,6 +56,7 @@ export class MuelleRolesService {
       isManager: flags?.isManager ?? false,
       isPurchasing: flags?.isPurchasing ?? false,
       isDirection: flags?.isDirection ?? false,
+      isFeedbackReviewer: flags?.isFeedbackReviewer ?? false,
       isAdmin: isMuelleAdmin(user.role, flags?.isAdmin),
     };
   }
@@ -130,7 +131,17 @@ export class MuelleRolesService {
       .then((rows) => rows.map((r) => r.userId));
   }
 
-  async peopleWith(flag: "isPurchasing" | "isDirection" | "isAdmin"): Promise<string[]> {
+  /** Personas activas: de un área, o de todo el hotel si `departmentId` es null (v3). */
+  async activeUserIds(departmentId: string | null): Promise<string[]> {
+    const rows = await this.db.user.findMany({
+      where: { active: true, ...(departmentId ? { departmentId } : {}) },
+      select: { id: true },
+      take: 2000,
+    });
+    return rows.map((r) => r.id);
+  }
+
+  async peopleWith(flag: "isPurchasing" | "isDirection" | "isAdmin" | "isFeedbackReviewer"): Promise<string[]> {
     const rows = await this.db.muellePersonRole.findMany({
       where: { [flag]: true, user: { active: true } },
       select: { userId: true },

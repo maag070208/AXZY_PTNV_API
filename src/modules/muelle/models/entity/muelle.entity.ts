@@ -13,6 +13,7 @@ export interface MuelleActor {
   isPurchasing: boolean;
   isDirection: boolean;
   isAdmin: boolean;
+  isFeedbackReviewer: boolean;
 }
 
 /**
@@ -31,6 +32,7 @@ export const MUELLE_GUEST: MuelleActor = {
   isPurchasing: false,
   isDirection: false,
   isAdmin: false,
+  isFeedbackReviewer: false,
 };
 
 /** Permisos ya resueltos para el front (el servidor valida igual). */
@@ -59,6 +61,7 @@ export interface MuellePersonRow {
   isPurchasing: boolean;
   isDirection: boolean;
   isAdmin: boolean;
+  isFeedbackReviewer: boolean;
   /** ADMIN del sistema: es admin de Muelle siempre; la bandera no se lo quita. */
   isSystemAdmin: boolean;
 }
@@ -181,6 +184,27 @@ export interface MuelleOrderDetail extends MuelleOrderRow {
   myStep: string | null;
   /** Cotización de la que nació la orden, si aplica. */
   quotation: { id: string; folio: string } | null;
+  /** v3: cotizaciones que Compras captura dentro de la requisición. */
+  purchaseQuotes: MuellePurchaseQuoteRow[];
+  /** v3: Nº de OC que captura Compras al comprar. */
+  purchaseOrderNumber: string | null;
+  /** v3: fecha en que el área confirmó la recepción. */
+  receivedAt: Date | null;
+  /** v3: Compras puede agregar, elegir o quitar cotizaciones. */
+  canQuote: boolean;
+  /** v3: el área puede confirmar la recepción. */
+  canConfirmReceipt: boolean;
+}
+
+export interface MuellePurchaseQuoteRow {
+  id: string;
+  supplierName: string;
+  totalPrice: number;
+  deliveryDays: number | null;
+  notes: string | null;
+  chosen: boolean;
+  fileName: string | null;
+  createdAt: Date;
 }
 
 export interface MuelleCatalogRow {

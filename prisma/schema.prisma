@@ -143,6 +143,9 @@ model Department {
   muelleManuals        MuelleManual[]
   muellePurchaseOrders MuellePurchaseOrder[]
   muelleQuotations     MuelleQuotation[]
+  muelleCalendarEvents MuelleCalendarEvent[]
+  muelleSurveys        MuelleSurvey[]
+  muelleFeedback       MuelleFeedback[]
 
   @@map("departments")
 }
@@ -184,6 +187,8 @@ model User {
   active                 Boolean                 @default(true)
   jobTitle               String?
   employeeNumber         String?                 @unique
+  /// Muelle: cumpleaños como MM-DD (sin año), para el portal del mes.
+  birthMonthDay          String?                 @db.VarChar(5)
   /// Posición en el Excel operativo de nómina (1..N): la pre-nómina respeta este orden.
   payrollOrder           Int?
   /// Cómo se le paga: sueldos y salarios, lista de raya o externo (fuera de nómina: no sale en la pre-nómina).
@@ -273,6 +278,12 @@ model User {
   muelleManuals        MuelleManual[]
   muellePurchaseOrders MuellePurchaseOrder[]          @relation("MuelleRequester")
   muelleSignatures     MuellePurchaseOrderSignature[]
+  muelleCalendarEvents MuelleCalendarEvent[]          @relation("MuelleCalendarAuthor")
+  muelleSurveysCreated MuelleSurvey[]                 @relation("MuelleSurveyCreator")
+  muelleSurveyEntries  MuelleSurveyParticipant[]
+  muelleSurveyAnswers  MuelleSurveyAnswer[]           @relation("MuelleSurveyRespondent")
+  muelleFeedbackSent   MuelleFeedback[]               @relation("MuelleFeedbackSender")
+  muelleFeedbackRevised MuelleFeedback[]              @relation("MuelleFeedbackReviewer")
   custodiedLoans       Loan[]                         @relation("LoanCustodian")
   custodiedReturns     LoanReturn[]                   @relation("LoanReturnCustodian")
 
@@ -3398,6 +3409,8 @@ model MuellePersonRole {
   isPurchasing Boolean  @default(false)
   isDirection  Boolean  @default(false)
   isAdmin      Boolean  @default(false)
+  /// Revisa el buzón de quejas y sugerencias (rol Buzón).
+  isFeedbackReviewer Boolean @default(false)
   updatedAt    DateTime @updatedAt
 
   @@map("muelle_person_roles")
@@ -3477,6 +3490,11 @@ model MuellePurchaseOrder {
   urgencyReason String?                         @db.VarChar(1000)
   ticketRef     String?
   total         Decimal                         @db.Decimal(14, 2)
+  /// Nº de orden de compra que captura Compras al comprar (v3).
+  purchaseOrderNumber String?
+  /// Fecha en que el área confirmó la recepción (v3).
+  receivedAt    DateTime?
+  purchaseQuotes MuellePurchaseQuote[]
   /// pending_head | pending_purchasing | pending_direction | authorized | fulfilled | rejected | cancelled
   status        String
   items         MuellePurchaseOrderItem[]
@@ -3628,4 +3646,175 @@ model MuelleQuotationOptionItem {
   @@unique([optionId, quotationItemId])
   @@index([quotationItemId])
   @@map("muelle_quotation_option_items")
+}
+
+// ── Muelle v3 ─────────────────────────────────────────────────────────────
+
+/// Catálogo de proveedores que administra Compras (v3).
+model MuelleSupplier {
+  id            String               @id @default(uuid())
+  name          String               @unique @db.VarChar(120)
+  category      String?              @db.VarChar(80)
+  contactName   String?              @db.VarChar(120)
+  phone         String?              @db.VarChar(40)
+  email         String?              @db.VarChar(120)
+  taxId         String?              @db.VarChar(20)
+  paymentTerms  String?              @db.VarChar(120)
+  notes         String?              @db.VarChar(500)
+  active        Boolean              @default(true)
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+  purchaseQuotes MuellePurchaseQuote[]
+
+  @@map("muelle_suppliers")
+}
+
+/// Cotización de Compras dentro de una requisición (v3). Reemplaza el trámite aparte.
+model MuellePurchaseQuote {
+  id              String               @id @default(uuid())
+  purchaseOrderId String
+  purchaseOrder   MuellePurchaseOrder  @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  supplierId      String?
+  supplier        MuelleSupplier?      @relation(fields: [supplierId], references: [id])
+  supplierName    String               @db.VarChar(120)
+  totalPrice      Decimal              @db.Decimal(14, 2)
+  deliveryDays    Int?
+  notes           String?              @db.VarChar(500)
+  chosen          Boolean              @default(false)
+  storageKey      String?
+  fileName        String?
+  mimeType        String?
+  createdAt       DateTime             @default(now())
+
+  @@index([purchaseOrderId])
+  @@map("muelle_purchase_quotes")
+}
+
+/// Evento o reservación en el calendario del hotel (v3).
+model MuelleCalendarEvent {
+  id           String      @id @default(uuid())
+  title        String      @db.VarChar(200)
+  /// event | group | training | meeting | maintenance | other
+  type         String      @db.VarChar(20)
+  startsAt     DateTime
+  endsAt       DateTime
+  allDay       Boolean     @default(false)
+  location     String?     @db.VarChar(200)
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  description  String?     @db.VarChar(2000)
+  authorId     String
+  author       User        @relation("MuelleCalendarAuthor", fields: [authorId], references: [id])
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([startsAt, endsAt])
+  @@index([location])
+  @@map("muelle_calendar_events")
+}
+
+/// Encuesta por área (departmentId) o para todo el hotel (departmentId null) (v3).
+model MuelleSurvey {
+  id           String                    @id @default(uuid())
+  title        String                    @db.VarChar(200)
+  description  String?                   @db.VarChar(1000)
+  departmentId String?
+  department   Department?               @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  anonymous    Boolean                   @default(true)
+  closesAt     DateTime
+  /// open | closed
+  status       String                    @db.VarChar(20)
+  createdById  String
+  createdBy    User                      @relation("MuelleSurveyCreator", fields: [createdById], references: [id])
+  createdAt    DateTime                  @default(now())
+  updatedAt    DateTime                  @updatedAt
+  questions    MuelleSurveyQuestion[]
+  participants MuelleSurveyParticipant[]
+  answers      MuelleSurveyAnswer[]
+
+  @@index([status, closesAt])
+  @@map("muelle_surveys")
+}
+
+model MuelleSurveyQuestion {
+  id          String                       @id @default(uuid())
+  surveyId    String
+  survey      MuelleSurvey                 @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  position    Int
+  text        String                       @db.VarChar(500)
+  /// scale | option | text
+  type        String                       @db.VarChar(20)
+  /// Opciones para type = option (JSON array de strings).
+  options     Json?
+  values      MuelleSurveyAnswerValue[]
+
+  @@index([surveyId, position])
+  @@map("muelle_survey_questions")
+}
+
+/// Quién ya contestó. Solo evita contestar dos veces; no guarda la respuesta.
+model MuelleSurveyParticipant {
+  id          String       @id @default(uuid())
+  surveyId    String
+  survey      MuelleSurvey @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  userId      String
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  submittedAt DateTime     @default(now())
+
+  @@unique([surveyId, userId])
+  @@map("muelle_survey_participants")
+}
+
+/// Una respuesta completa. respondentId queda null si la encuesta es anónima.
+model MuelleSurveyAnswer {
+  id           String                    @id @default(uuid())
+  surveyId     String
+  survey       MuelleSurvey              @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  respondentId String?
+  respondent   User?                     @relation("MuelleSurveyRespondent", fields: [respondentId], references: [id], onDelete: SetNull)
+  submittedAt  DateTime                  @default(now())
+  values       MuelleSurveyAnswerValue[]
+
+  @@index([surveyId])
+  @@map("muelle_survey_answers")
+}
+
+model MuelleSurveyAnswerValue {
+  id           String               @id @default(uuid())
+  answerId     String
+  answer       MuelleSurveyAnswer   @relation(fields: [answerId], references: [id], onDelete: Cascade)
+  questionId   String
+  question     MuelleSurveyQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  /// Escala 1..5
+  numericValue Int?
+  optionValue  String?              @db.VarChar(200)
+  textValue    String?              @db.VarChar(2000)
+
+  @@unique([answerId, questionId])
+  @@index([questionId])
+  @@map("muelle_survey_answer_values")
+}
+
+/// Buzón de quejas, sugerencias y felicitaciones (v3). Si es anónimo, senderId queda null.
+model MuelleFeedback {
+  id           String      @id @default(uuid())
+  folio        String      @unique @db.VarChar(20)
+  /// complaint | suggestion | compliment
+  kind         String      @db.VarChar(20)
+  departmentId String?
+  department   Department? @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  message      String      @db.VarChar(2000)
+  anonymous    Boolean     @default(false)
+  senderId     String?
+  sender       User?       @relation("MuelleFeedbackSender", fields: [senderId], references: [id], onDelete: SetNull)
+  /// new | in_review | resolved
+  status       String      @db.VarChar(20)
+  reply        String?     @db.VarChar(2000)
+  reviewedById String?
+  reviewedBy   User?       @relation("MuelleFeedbackReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  @@index([status])
+  @@map("muelle_feedback")
 }

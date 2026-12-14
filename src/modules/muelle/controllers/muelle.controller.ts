@@ -5,9 +5,11 @@ import {
   MuelleAnnouncementListDto,
   MuelleAnnouncementUpdateDto,
   MuelleDepartmentBudgetDto,
+  MuelleFulfillDto,
   MuelleManualCreateDto,
   MuelleOrderCommentDto,
   MuelleOrderCreateDto,
+  MuellePurchaseQuoteCreateDto,
   MuelleManualUpdateDto,
   MuelleOrderRejectDto,
   MuellePersonRolesDto,
@@ -74,6 +76,7 @@ export class MuelleController {
         isPurchasing: actor.isPurchasing,
         isDirection: actor.isDirection,
         isAdmin: actor.isAdmin,
+        isFeedbackReviewer: actor.isFeedbackReviewer,
       },
       permissions: this.roles.permissionsOf(actor),
     });
@@ -215,8 +218,26 @@ export class MuelleController {
   };
 
   fulfillOrder = async (req: Request, res: Response) => {
+    const input = MuelleFulfillDto.parse(req.body);
+    res.json(await this.orders.fulfill(actorOf(res), req.params.id, input));
+  };
+
+  addPurchaseQuote = async (req: Request, res: Response) => {
+    const input = MuellePurchaseQuoteCreateDto.parse(req.body);
+    res.status(201).json(await this.orders.addPurchaseQuote(actorOf(res), req.params.id, input));
+  };
+
+  choosePurchaseQuote = async (req: Request, res: Response) => {
+    res.json(await this.orders.choosePurchaseQuote(actorOf(res), req.params.id, req.params.quoteId));
+  };
+
+  removePurchaseQuote = async (req: Request, res: Response) => {
+    res.json(await this.orders.removePurchaseQuote(actorOf(res), req.params.id, req.params.quoteId));
+  };
+
+  confirmReceipt = async (req: Request, res: Response) => {
     const input = MuelleOrderCommentDto.parse(req.body);
-    res.json(await this.orders.fulfill(actorOf(res), req.params.id, input.comment));
+    res.json(await this.orders.confirmReceipt(actorOf(res), req.params.id, input.comment));
   };
 
   cancelOrder = async (req: Request, res: Response) => {

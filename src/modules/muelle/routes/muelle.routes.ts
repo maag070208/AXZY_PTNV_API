@@ -5,10 +5,12 @@ import { asyncHandler } from "@core/utils/asyncHandler";
 import type { MuelleController } from "../controllers/muelle.controller";
 import type { MuelleActor } from "../models/entity/muelle.entity";
 import type { MuelleRolesService } from "../services/muelle-roles.service";
+import type { Router as ExpressRouter } from "express";
 
 export const createMuelleRouter = (
   controller: MuelleController,
-  roles: MuelleRolesService
+  roles: MuelleRolesService,
+  v3?: ExpressRouter
 ): Router => {
   const router = Router();
 
@@ -53,6 +55,15 @@ export const createMuelleRouter = (
   router.post("/purchase-orders/:id/reject", asyncHandler(controller.rejectOrder));
   router.post("/purchase-orders/:id/fulfill", asyncHandler(controller.fulfillOrder));
   router.post("/purchase-orders/:id/cancel", asyncHandler(controller.cancelOrder));
+  // v3: cotizaciones dentro de la requisición (solo Compras, en pending_purchasing).
+  router.post("/purchase-orders/:id/quotes", asyncHandler(controller.addPurchaseQuote));
+  router.post(
+    "/purchase-orders/:id/quotes/:quoteId/choose",
+    asyncHandler(controller.choosePurchaseQuote)
+  );
+  router.delete("/purchase-orders/:id/quotes/:quoteId", asyncHandler(controller.removePurchaseQuote));
+  // v3: el área confirma recepción (fulfilled → received).
+  router.post("/purchase-orders/:id/receipt", asyncHandler(controller.confirmReceipt));
   router.get(
     "/purchase-orders/:id/attachments/:attachmentId",
     asyncHandler(controller.downloadAttachment)
@@ -81,6 +92,9 @@ export const createMuelleRouter = (
     requireAdmin,
     asyncHandler(controller.updateDepartmentBudget)
   );
+
+  // v3 (proveedores, calendario, encuestas, buzón, inicio): después de la sesión.
+  if (v3) router.use(v3);
 
   return router;
 };
