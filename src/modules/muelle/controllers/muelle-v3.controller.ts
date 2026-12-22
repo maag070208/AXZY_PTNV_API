@@ -1,12 +1,12 @@
 import type { Request, Response } from "express";
 import { HttpError } from "@core/middlewares/error.middleware";
-import type { PrismaClient } from "@prisma/client";
 import {
-  MuelleBirthdayDto,
   MuelleCalendarEventDto,
   MuelleCalendarRangeDto,
+  MuelleContactDto,
   MuelleFeedbackCreateDto,
   MuelleFeedbackReviewDto,
+  MuelleFeedbackSupportDto,
   MuelleSupplierDto,
   MuelleSupplierUpdateDto,
   MuelleSurveyAnswersDto,
@@ -20,7 +20,6 @@ import type { MuelleSuppliersService } from "../services/muelle-suppliers.servic
 import type { MuelleSurveysService } from "../services/muelle-surveys.service";
 
 export interface MuelleV3Services {
-  db: PrismaClient;
   suppliers: MuelleSuppliersService;
   calendar: MuelleCalendarService;
   surveys: MuelleSurveysService;
@@ -34,7 +33,7 @@ const actorOf = (res: Response): MuelleActor => {
   return actor;
 };
 
-/** Handlers v3 de Muelle: proveedores, calendario, encuestas, buzón, cumpleaños e inicio. */
+/** Handlers v3 de Muelle: proveedores, calendario, encuestas, buzón, directorio e inicio. */
 export class MuelleV3Controller {
   constructor(private readonly services: MuelleV3Services) {}
 
@@ -111,10 +110,6 @@ export class MuelleV3Controller {
     res.status(201).json(await this.services.feedback.create(actorOf(res), input));
   };
 
-  myFeedback = async (_req: Request, res: Response) => {
-    res.json(await this.services.feedback.mine(actorOf(res)));
-  };
-
   listFeedback = async (req: Request, res: Response) => {
     const status = typeof req.query.status === "string" ? req.query.status : undefined;
     res.json(await this.services.feedback.list(actorOf(res), status));
@@ -125,17 +120,24 @@ export class MuelleV3Controller {
     res.json(await this.services.feedback.review(actorOf(res), req.params.id, input));
   };
 
-  // --- Cumpleaños e inicio ----------------------------------------------------
-  setBirthday = async (req: Request, res: Response) => {
-    const input = MuelleBirthdayDto.parse(req.body);
-    const actor = actorOf(res);
-    await this.services.db.user.update({ where: { id: actor.id }, data: { birthMonthDay: input.birthMonthDay } });
-    res.json({ birthMonthDay: input.birthMonthDay });
+  supportFeedback = async (req: Request, res: Response) => {
+    const input = MuelleFeedbackSupportDto.parse(req.body);
+    res.json(await this.services.feedback.support(actorOf(res), req.params.id, input.supported));
+  };
+
+  // --- Directorio e inicio ----------------------------------------------------
+  updateContact = async (req: Request, res: Response) => {
+    const input = MuelleContactDto.parse(req.body);
+    res.json(await this.services.home.updateContact(actorOf(res), req.params.id, input));
+  };
+
+  areas = async (_req: Request, res: Response) => {
+    res.json(await this.services.home.areas());
   };
 
   directory = async (req: Request, res: Response) => {
     const q = typeof req.query.q === "string" ? req.query.q : undefined;
-    res.json(await this.services.home.directory(q));
+    res.json(await this.services.home.directory(actorOf(res), q));
   };
 
   home = async (_req: Request, res: Response) => {

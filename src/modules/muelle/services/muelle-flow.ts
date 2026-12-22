@@ -42,7 +42,7 @@ export interface MuelleOrderRules {
 
 /**
  * Jefe o gerente: firman el paso 1 de su área, publican avisos y manuales de
- * su área y piden cotizaciones. Son el mismo nivel de autoridad de área.
+ * su área y piden requisiciones. Son el mismo nivel de autoridad de área.
  */
 export const isAreaApprover = (actor: Pick<MuelleActorFlags, "isHead" | "isManager">): boolean =>
   actor.isHead || actor.isManager;
@@ -95,18 +95,12 @@ export const canCancelOrder = (actor: MuelleActorFlags, order: MuelleOrderRules)
   actor.id === order.requesterId &&
   MUELLE_OPEN_STATUSES.includes(order.status as MuelleStatus);
 
-/** Total de la orden: suma de precio × cantidad, redondeado a centavos. */
+/** Total de la requisición: suma de precio × cantidad, redondeado a centavos. */
 export const totalOf = (items: { quantity: number; unitPrice?: number | null }[]): number =>
   Math.round(
     (items.reduce((sum, item) => sum + (item.unitPrice ?? 0) * item.quantity, 0) + Number.EPSILON) *
       100
   ) / 100;
-
-/** v3: Compras cotiza y elige solo mientras está en `pending_purchasing`. */
-export const canManagePurchaseQuotes = (
-  actor: MuelleActorFlags,
-  order: Pick<MuelleOrderRules, "status">
-): boolean => actor.isPurchasing && order.status === "pending_purchasing";
 
 /** v3: el área confirma que recibió; lo puede hacer el solicitante o un jefe/gerente de esa área. */
 export const canConfirmReceipt = (
@@ -117,31 +111,44 @@ export const canConfirmReceipt = (
   (actor.id === order.requesterId ||
     (isAreaApprover(actor) && actor.departmentId === order.departmentId));
 
-/** Texto de la firma de Compras al autorizar (v3). */
-export const bestOptionText = (supplierName: string, totalPrice: number): string =>
-  `Mejor opción: ${supplierName} · $${totalPrice.toFixed(2)}`;
+/** Folio de requisición `RQ-0001`. Las anteriores conservan su `OC-`; el consecutivo es uno solo. */
+export const folioOf = (consecutive: number): string => `RQ-${String(consecutive).padStart(4, "0")}`;
 
-/** Folio `OC-0001`; el número es el consecutivo. */
-export const folioOf = (consecutive: number): string => `OC-${String(consecutive).padStart(4, "0")}`;
+/** Paso del seguimiento que falta por hacer: firma, autorización, generar la orden o recibir. */
+export type MuellePendingStep = "head" | "purchasing" | "order" | "receipt";
 
-/** Folio de cotización `CT-0001`. */
-export const quotationFolioOf = (consecutive: number): string => `CT-${String(consecutive).padStart(4, "0")}`;
+export const pendingStepOf = (status: string): MuellePendingStep | null => {
+  if (status === "authorized") return "order";
+  if (status === "fulfilled") return "receipt";
+  return MUELLE_STEP_OF_STATUS[status as MuelleStatus] ?? null;
+};
+
+/** Paso con el que "Pedir avance" queda en el historial; no cuenta como avance de la requisición. */
+export const REMINDER_STEP = "reminder";
+const REMINDER_EVERY_MS = 24 * 60 * 60 * 1000;
+
+/** Cuándo empezó el paso actual: el último movimiento que no sea un recordatorio. */
+export const stepSinceOf = (createdAt: Date, signatures: { step: string; createdAt: Date }[]): Date =>
+  signatures
+    .filter((signature) => signature.step !== REMINDER_STEP)
+    .reduce((latest, signature) => (signature.createdAt > latest ? signature.createdAt : latest), createdAt);
 
 /**
- * Valida el desglose de una opción contra los renglones de la cotización (sin
- * repetidos ni ajenos) y calcula el total. `null` si algún renglón es inválido.
+ * El solicitante o el jefe del área piden avance cuando la requisición está en
+ * manos de alguien más, una vez cada 24 horas.
  */
-export const priceOptionLines = (
-  quotationItems: { id: string; quantity: number }[],
-  lines: { quotationItemId: string; unitPrice: number }[]
-): number | null => {
-  const byId = new Map(quotationItems.map((item) => [item.id, item]));
-  const seen = new Set<string>();
-  for (const line of lines) {
-    if (!byId.has(line.quotationItemId) || seen.has(line.quotationItemId)) return null;
-    seen.add(line.quotationItemId);
-  }
-  return totalOf(
-    lines.map((line) => ({ quantity: byId.get(line.quotationItemId)!.quantity, unitPrice: line.unitPrice }))
+export const canRequestProgress = (
+  actor: MuelleActorFlags,
+  order: MuelleOrderRules,
+  signatures: { step: string; createdAt: Date }[],
+  now = Date.now()
+): boolean => {
+  const step = pendingStepOf(order.status);
+  if (!step || step === "receipt") return false;
+  const concerned =
+    actor.id === order.requesterId || (isAreaApprover(actor) && actor.departmentId === order.departmentId);
+  if (!concerned || signStepFor(actor, order) || canFulfillOrder(actor, order)) return false;
+  return !signatures.some(
+    (signature) => signature.step === REMINDER_STEP && now - signature.createdAt.getTime() < REMINDER_EVERY_MS
   );
 };

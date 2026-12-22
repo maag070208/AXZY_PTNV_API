@@ -98,3 +98,17 @@ export const MuelleBirthdayDto = z.object({
     .refine((value) => Number(value.slice(3)) <= DAYS_IN_MONTH[Number(value.slice(0, 2)) - 1], "BIRTHDAY_INVALID_DATE")
     .nullable(),
 });
+
+const optionalText = (schema: z.ZodString) => schema.or(z.literal("")).nullish();
+
+/** Datos de contacto del directorio. El puesto y el área salen del expediente; el celular personal no se publica. */
+export const MuelleContactDto = MuelleBirthdayDto.partial()
+  .extend({
+    phoneExtension: optionalText(z.string().trim().regex(/^\d{1,10}$/, "INVALID_EXTENSION")),
+    workPhone: optionalText(z.string().trim().regex(/^[0-9+()\-\s]{7,20}$/, "INVALID_PHONE")),
+    workEmail: optionalText(z.string().trim().email().max(120)),
+  })
+  .refine((value) => Object.values(value).some((field) => field !== undefined), { message: "EMPTY_UPDATE" });
+export type MuelleContactInput = z.infer<typeof MuelleContactDto>;
+
+export const MuelleFeedbackSupportDto = z.object({ supported: z.boolean() });

@@ -1,11 +1,10 @@
 import type { PrismaClient } from "@prisma/client";
 import { HttpError } from "@core/middlewares/error.middleware";
 import type {
-  MuelleDepartmentBudgetInput,
+  MuelleDepartmentCostCenterInput,
   MuellePersonRolesInput,
 } from "../models/dto/muelle.dto";
 import type { MuelleDepartmentRow, MuellePersonRow } from "../models/entity/muelle.entity";
-import { decimalToNumber } from "./muelle.utils";
 import { isMuelleAdmin } from "./muelle-roles.service";
 
 export class MuelleAdminService {
@@ -102,16 +101,14 @@ export class MuelleAdminService {
     };
   }
 
-  /** Centro de costos y presupuesto de un área (salen en la orden y en el PDF). */
-  async budgetOf(
-    departmentId: string | null
-  ): Promise<{ costCenter: string | null; budget: number | null }> {
-    if (!departmentId) return { costCenter: null, budget: null };
+  /** Centro de costos de un área (sale en la requisición y en el PDF). */
+  async costCenterOf(departmentId: string | null): Promise<string | null> {
+    if (!departmentId) return null;
     const row = await this.db.muelleDepartmentBudget.findUnique({
       where: { departmentId },
-      select: { costCenter: true, budget: true },
+      select: { costCenter: true },
     });
-    return { costCenter: row?.costCenter ?? null, budget: decimalToNumber(row?.budget) };
+    return row?.costCenter ?? null;
   }
 
   async departments(): Promise<MuelleDepartmentRow[]> {
@@ -120,7 +117,7 @@ export class MuelleAdminService {
         id: true,
         name: true,
         active: true,
-        muelleBudget: { select: { costCenter: true, budget: true } },
+        muelleBudget: { select: { costCenter: true } },
       },
       orderBy: { name: "asc" },
     });
@@ -130,13 +127,12 @@ export class MuelleAdminService {
       name: row.name,
       active: row.active,
       costCenter: row.muelleBudget?.costCenter ?? null,
-      budget: decimalToNumber(row.muelleBudget?.budget),
     }));
   }
 
-  async setBudget(
+  async setCostCenter(
     departmentId: string,
-    input: MuelleDepartmentBudgetInput
+    input: MuelleDepartmentCostCenterInput
   ): Promise<MuelleDepartmentRow> {
     const department = await this.db.department.findUnique({
       where: { id: departmentId },
@@ -145,12 +141,11 @@ export class MuelleAdminService {
     if (!department) throw new HttpError(404, "DEPARTMENT_NOT_FOUND");
 
     const costCenter = input.costCenter?.trim() || null;
-    const budget = input.budget === null || input.budget === undefined ? null : input.budget;
 
     await this.db.muelleDepartmentBudget.upsert({
       where: { departmentId },
-      update: { costCenter, budget },
-      create: { departmentId, costCenter, budget },
+      update: { costCenter },
+      create: { departmentId, costCenter },
     });
 
     return {
@@ -158,7 +153,6 @@ export class MuelleAdminService {
       name: department.name,
       active: department.active,
       costCenter,
-      budget,
     };
   }
 }

@@ -1,22 +1,24 @@
 import { test, expect } from "@playwright/test";
 import { canAddCalendarEvent, parseLocalDate } from "../../src/modules/muelle/services/muelle-calendar.service";
-import { canCreateSurvey } from "../../src/modules/muelle/services/muelle-surveys.service";
-import { MuelleFeedbackService, canReviewFeedback } from "../../src/modules/muelle/services/muelle-feedback.service";
+import { MuelleSurveysService, canCreateSurvey } from "../../src/modules/muelle/services/muelle-surveys.service";
+import { MuelleFeedbackService, canReplyFeedback, canReviewFeedback } from "../../src/modules/muelle/services/muelle-feedback.service";
 import { canEditSuppliers, canViewSuppliers } from "../../src/modules/muelle/services/muelle-suppliers.service";
 import {
   MuelleBirthdayDto,
   MuelleCalendarEventDto,
+  MuelleContactDto,
   MuelleFeedbackCreateDto,
   MuelleSurveyCreateDto,
   MuelleSupplierDto,
 } from "../../src/modules/muelle/models/dto/muelle-v3.dto";
+import { MuelleHomeService, canEditContact } from "../../src/modules/muelle/services/muelle-home.service";
 import type { MuelleActor } from "../../src/modules/muelle/models/entity/muelle.entity";
 
 /** Reglas v3 de Muelle (proveedores, calendario, encuestas, buzón, cumpleaños) sin base de datos. */
 
 const base: MuelleActor = {
   id: "u1", username: "u1", name: "U", departmentId: "d-sis", departmentName: "Sistemas", active: true,
-  isHead: false, isManager: false, isPurchasing: false, isDirection: false, isAdmin: false, isFeedbackReviewer: false,
+  isHead: false, isManager: false, isPurchasing: false, isDirection: false, isAdmin: false, isFeedbackReviewer: false, isHr: false,
 };
 const as = (patch: Partial<MuelleActor>): MuelleActor => ({ ...base, ...patch });
 
@@ -67,8 +69,67 @@ test.describe("Muelle · buzón visible para el personal", () => {
     expect(await whereOf(as({ isFeedbackReviewer: true }), "all")).toEqual({});
   });
 
+  test("RH responde lo público, pero no ve ni responde lo privado", async () => {
+    const hr = as({ isHr: true });
+    expect(await whereOf(hr)).toEqual({ OR: [{ isPublic: true }, { senderId: "u1" }] });
+    expect(canReplyFeedback(hr, { isPublic: true })).toBe(true);
+    expect(canReplyFeedback(hr, { isPublic: false })).toBe(false);
+    const db = { muelleFeedback: { findUnique: async () => ({ isPublic: false, senderId: "u9" }) } };
+    await expect(new MuelleFeedbackService(db as never).review(hr, "f1", { status: "resolved" })).rejects.toMatchObject({ status: 404 });
+  });
+
   test("leer no da permiso de responder", async () => {
     await expect(new MuelleFeedbackService({} as never).review(base, "f1", { status: "resolved" })).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+test.describe("Muelle · encuestas con resultados para todos", () => {
+  const surveyFor = (patch: object) => {
+    const row = {
+      id: "s1", title: "T", description: null, departmentId: "d-rh", anonymous: true, closesAt: new Date(Date.now() + 86_400_000),
+      status: "open", publicResults: true, createdById: "u9", department: { name: "RH" }, participants: [], questions: [], _count: { answers: 4 }, ...patch,
+    };
+    return new MuelleSurveysService({ muelleSurvey: { findUnique: async () => row } } as never);
+  };
+
+  test("otra área ve los resultados, pero no contesta", async () => {
+    const service = surveyFor({});
+    expect(await service.get(base, "s1")).toMatchObject({ canViewResults: true, canAnswer: false });
+    expect(await service.results(base, "s1")).toMatchObject({ responses: 4 });
+    await expect(service.respond(base, "s1", {})).rejects.toMatchObject({ status: 403 });
+    expect(await service.get(as({ departmentId: "d-rh" }), "s1")).toMatchObject({ canAnswer: true });
+  });
+
+  test("las anteriores al cambio no se publican", async () => {
+    await expect(surveyFor({ publicResults: false }).get(base, "s1")).rejects.toMatchObject({ status: 404 });
+    const hotel = surveyFor({ publicResults: false, departmentId: null });
+    await expect(hotel.results(base, "s1")).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+test.describe("Muelle · directorio", () => {
+  test("cada quien edita su contacto; RH y admin, el de cualquiera", async () => {
+    expect(canEditContact(base, "u1")).toBe(true);
+    expect(canEditContact(base, "u2")).toBe(false);
+    expect(canEditContact(as({ isHr: true }), "u2")).toBe(true);
+    await expect(new MuelleHomeService({} as never, {} as never, {} as never).updateContact(base, "u2", { workPhone: "" })).rejects.toMatchObject({ status: 403 });
+  });
+
+  test("nunca consulta el celular personal ni el correo del expediente", async () => {
+    let select: Record<string, unknown> = {};
+    const db = { user: { findMany: async (args: { select: typeof select }) => ((select = args.select), []) } };
+    await new MuelleHomeService(db as never, {} as never, {} as never).directory(base, "ana");
+    expect(select).not.toHaveProperty("personalPhone");
+    expect(select).not.toHaveProperty("email");
+    expect(select).toHaveProperty("workPhone");
+  });
+
+  test("contacto: extensión numérica, correo válido, vacío limpia y puesto se ignora", () => {
+    expect(MuelleContactDto.safeParse({ phoneExtension: "214", workEmail: "", birthMonthDay: null }).success).toBe(true);
+    expect(MuelleContactDto.safeParse({ phoneExtension: "abc" }).success).toBe(false);
+    expect(MuelleContactDto.safeParse({ workEmail: "no" }).success).toBe(false);
+    expect(MuelleContactDto.safeParse({}).success).toBe(false);
+    expect(MuelleContactDto.parse({ workPhone: "6461234567", jobTitle: "Director" })).toEqual({ workPhone: "6461234567" });
   });
 });
 

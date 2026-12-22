@@ -9,7 +9,8 @@ export type MuelleOrderEvent =
   | "rejected"
   | "fulfilled"
   | "received"
-  | "cancelled";
+  | "cancelled"
+  | "reminder";
 
 interface NotifyOrder {
   id: string;
@@ -37,7 +38,7 @@ export class MuelleNotifier {
   async notify(event: MuelleOrderEvent, order: NotifyOrder): Promise<void> {
     try {
       const recipients = await this.recipientsFor(event, order);
-      if (recipients.length === 0) return;
+      if (recipients.length === 0 && event !== "approved") return;
 
       const lng = await systemLanguage();
       const title = t(
@@ -52,6 +53,15 @@ export class MuelleNotifier {
       );
 
       await this.deliver(recipients, title, detail);
+
+      // Pasó a Compras: también se entera quien la pidió.
+      if (event === "approved" && order.status === "pending_purchasing") {
+        await this.deliver(
+          [order.requesterId],
+          t("muelle.notifications.head_signed", { folio: order.folio }, lng),
+          detail
+        );
+      }
     } catch {
       // Best-effort: la verdad de la orden está en la base.
     }
@@ -77,8 +87,14 @@ export class MuelleNotifier {
     }
 
     if (event === "received") {
-      // v3: el área confirmó; avisa a Compras, que la compró.
-      return this.roles.peopleWith("isPurchasing");
+      // El área confirmó: avisa a Compras, que la compró, y a quien la pidió.
+      return [order.requesterId, ...(await this.roles.peopleWith("isPurchasing"))];
+    }
+
+    if (event === "reminder") {
+      return order.status === "authorized"
+        ? this.roles.peopleWith("isPurchasing")
+        : this.roles.signersFor(order.status, order.departmentId);
     }
 
     if (event === "rejected" || event === "fulfilled" || event === "cancelled") {
@@ -114,6 +130,7 @@ export class MuelleNotifier {
       const recipients = [
         ...(await this.roles.peopleWith("isFeedbackReviewer")),
         ...(await this.roles.peopleWith("isDirection")),
+        ...(await this.roles.hrUserIds()),
       ];
       if (recipients.length === 0) return;
       const lng = await systemLanguage();
@@ -121,6 +138,20 @@ export class MuelleNotifier {
       await this.deliver([...new Set(recipients)], title, t("muelle.notifications.feedback_detail", {}, lng));
     } catch {
       // Best-effort: el mensaje ya quedó guardado.
+    }
+  }
+
+  /** Respuesta o cambio de estado, a quien lo mandó con su nombre (en los anónimos no hay a quién avisar). */
+  async notifyFeedbackUpdate(folio: string, senderId: string): Promise<void> {
+    try {
+      const lng = await systemLanguage();
+      await this.deliver(
+        [senderId],
+        t("muelle.notifications.feedback_update", { folio }, lng),
+        t("muelle.notifications.feedback_update_detail", {}, lng)
+      );
+    } catch {
+      // Best-effort: la respuesta ya quedó guardada.
     }
   }
 
@@ -134,30 +165,6 @@ export class MuelleNotifier {
       await this.deliver(recipients, text, t("muelle.notifications.survey_detail", {}, lng));
     } catch {
       // Best-effort: la encuesta ya quedó publicada.
-    }
-  }
-
-  /** Avisos de cotización: pedida (para Compras) y lista (para quien la pidió). */
-  async notifyQuotation(
-    event: "requested" | "ready",
-    quotation: { folio: string; requesterId: string; requesterName: string; departmentName: string }
-  ): Promise<void> {
-    try {
-      const recipients =
-        event === "requested"
-          ? await this.roles.peopleWith("isPurchasing")
-          : [quotation.requesterId];
-      if (recipients.length === 0) return;
-      const lng = await systemLanguage();
-      const title = t(`muelle.notifications.quotation_${event}`, { folio: quotation.folio }, lng);
-      const detail = t(
-        "muelle.notifications.detail",
-        { requester: quotation.requesterName, department: quotation.departmentName },
-        lng
-      );
-      await this.deliver(recipients, title, detail);
-    } catch {
-      // Best-effort: la cotización ya quedó guardada.
     }
   }
 }

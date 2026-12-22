@@ -228,7 +228,13 @@ model User {
   country       String? @default("México")
 
   personalPhone String?
+  /// Celular del hotel: se publica en el directorio de Muelle (el personal nunca).
   workPhone     String?
+  phoneExtension   String?   @db.VarChar(10)
+  /// Correo del hotel para el directorio; `email` es el del expediente y no se publica.
+  workEmail        String?   @db.VarChar(120)
+  /// Última vez que cambió algo de lo que muestra el directorio.
+  contactUpdatedAt DateTime?
 
   emergencyContactName         String?
   emergencyContactPhone        String?
@@ -282,6 +288,7 @@ model User {
   muelleSurveysCreated MuelleSurvey[]                 @relation("MuelleSurveyCreator")
   muelleSurveyEntries  MuelleSurveyParticipant[]
   muelleSurveyAnswers  MuelleSurveyAnswer[]           @relation("MuelleSurveyRespondent")
+  muelleFeedbackSupports MuelleFeedbackSupport[]
   muelleFeedbackSent   MuelleFeedback[]               @relation("MuelleFeedbackSender")
   muelleFeedbackRevised MuelleFeedback[]              @relation("MuelleFeedbackReviewer")
   custodiedLoans       Loan[]                         @relation("LoanCustodian")
@@ -3724,6 +3731,8 @@ model MuelleSurvey {
   closesAt     DateTime
   /// open | closed
   status       String                    @db.VarChar(20)
+  /// Resultados visibles para todo el personal. Las anteriores al cambio se quedan en false.
+  publicResults Boolean                  @default(false)
   createdById  String
   createdBy    User                      @relation("MuelleSurveyCreator", fields: [createdById], references: [id])
   createdAt    DateTime                  @default(now())
@@ -3814,9 +3823,23 @@ model MuelleFeedback {
   reply        String?     @db.VarChar(2000)
   reviewedById String?
   reviewedBy   User?       @relation("MuelleFeedbackReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  supports     MuelleFeedbackSupport[]
   createdAt    DateTime    @default(now())
   updatedAt    DateTime    @updatedAt
 
   @@index([status])
   @@map("muelle_feedback")
+}
+
+/// "A mí también me pasa": un apoyo por persona y mensaje.
+model MuelleFeedbackSupport {
+  feedbackId String
+  feedback   MuelleFeedback @relation(fields: [feedbackId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime       @default(now())
+
+  @@id([feedbackId, userId])
+  @@index([userId])
+  @@map("muelle_feedback_supports")
 }

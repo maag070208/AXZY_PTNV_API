@@ -16,7 +16,6 @@ import { MuelleCatalogService } from "./services/muelle-catalog.service";
 import { MuelleManualsService } from "./services/muelle-manuals.service";
 import { MuelleNotifier } from "./services/muelle-notifier.service";
 import { MuelleOrdersService } from "./services/muelle-orders.service";
-import { MuelleQuotationsService } from "./services/muelle-quotations.service";
 import { MuelleRolesService } from "./services/muelle-roles.service";
 
 export interface MuelleModuleDeps {
@@ -25,7 +24,7 @@ export interface MuelleModuleDeps {
 }
 
 /**
- * Muelle (`/muelle`): avisos, manuales y órdenes de compra con firmas.
+ * Muelle (`/muelle`): avisos, manuales y requisiciones de compra con firmas.
  * No tiene login ni permisos propios: usa la sesión de RESPONSIVA y las
  * banderas de `muelle_person_roles`; el servidor valida cada acción.
  */
@@ -38,15 +37,13 @@ export const createMuelleModule = (deps: MuelleModuleDeps) => {
   const announcements = new MuelleAnnouncementsService(db, roles);
   const manuals = new MuelleManualsService(db, roles);
   const admin = new MuelleAdminService(db);
-  const quotations = new MuelleQuotationsService(db, roles, notifier);
   const controller = new MuelleController(
     roles,
     orders,
     announcements,
     manuals,
     admin,
-    catalog,
-    quotations
+    catalog
   );
 
   const suppliers = new MuelleSuppliersService(db);
@@ -54,7 +51,7 @@ export const createMuelleModule = (deps: MuelleModuleDeps) => {
   const surveys = new MuelleSurveysService(db, notifier);
   const feedback = new MuelleFeedbackService(db, notifier);
   const home = new MuelleHomeService(db, calendar, surveys);
-  const v3Controller = new MuelleV3Controller({ db, suppliers, calendar, surveys, feedback, home });
+  const v3Controller = new MuelleV3Controller({ suppliers, calendar, surveys, feedback, home });
 
   return { router: createMuelleRouter(controller, roles, createMuelleV3Router(v3Controller)), roles };
 };

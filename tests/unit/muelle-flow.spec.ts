@@ -5,9 +5,11 @@ import {
   canCancelOrder,
   canFulfillOrder,
   creationSignatures,
+  canRequestProgress,
   folioOf,
+  pendingStepOf,
+  stepSinceOf,
   initialStatusFor,
-  priceOptionLines,
   signStepFor,
   totalOf,
 } from "../../src/modules/muelle/services/muelle-flow";
@@ -134,9 +136,9 @@ test("el total suma precio por cantidad y redondea a centavos", () => {
 });
 
 test("el folio se rellena a cuatro dígitos", () => {
-  expect(folioOf(5)).toBe("OC-0005");
-  expect(folioOf(1234)).toBe("OC-1234");
-  expect(folioOf(0)).toBe("OC-0000");
+  expect(folioOf(5)).toBe("RQ-0005");
+  expect(folioOf(1234)).toBe("RQ-1234");
+  expect(folioOf(0)).toBe("RQ-0000");
 });
 
 const baseOrder = {
@@ -184,13 +186,35 @@ test("rechazar exige motivo", () => {
   );
 });
 
-test("desglose de opción: total, repetidos y renglones ajenos", () => {
-  const items = [
-    { id: "a", quantity: 2 },
-    { id: "b", quantity: 3 },
+
+test("seguimiento: cada estado dice qué paso falta", () => {
+  expect(["pending_head", "pending_purchasing", "pending_direction", "authorized", "fulfilled", "received", "rejected"].map(pendingStepOf)).toEqual([
+    "head", "purchasing", "purchasing", "order", "receipt", null, null,
+  ]);
+});
+
+test("seguimiento: un recordatorio no reinicia el tiempo del paso", () => {
+  const day = (n: number) => new Date(2026, 11, n);
+  const signatures = [
+    { step: "solicitante", createdAt: day(1) },
+    { step: "head", createdAt: day(3) },
+    { step: "reminder", createdAt: day(6) },
   ];
-  const line = (quotationItemId: string, unitPrice: number) => ({ quotationItemId, unitPrice });
-  expect(priceOptionLines(items, [line("a", 10.5), line("b", 1)])).toBe(24);
-  expect(priceOptionLines(items, [line("a", 1), line("a", 1)])).toBeNull();
-  expect(priceOptionLines(items, [line("z", 1)])).toBeNull();
+  expect(stepSinceOf(day(1), signatures)).toEqual(day(3));
+  expect(stepSinceOf(day(1), [])).toEqual(day(1));
+});
+
+test("pedir avance: solo el área, cuando le toca a otro y una vez al día", () => {
+  const now = Date.now();
+  const actor = { ...head, isManager: false };
+  const order = { requesterId: actor.id, departmentId: "dept-a", status: "pending_purchasing" };
+  const purchasing = { ...actor, id: "u-pur", departmentId: "dept-p", isHead: false, isPurchasing: true };
+  const reminded = (hoursAgo: number) => [{ step: "reminder", createdAt: new Date(now - hoursAgo * 3_600_000) }];
+  expect(canRequestProgress(actor, order, [], now)).toBe(true);
+  expect(canRequestProgress(actor, { ...order, status: "authorized" }, [], now)).toBe(true);
+  expect(canRequestProgress(actor, { ...order, status: "pending_head" }, [], now)).toBe(false);
+  expect(canRequestProgress(actor, { ...order, status: "fulfilled" }, [], now)).toBe(false);
+  expect(canRequestProgress(purchasing, order, [], now)).toBe(false);
+  expect(canRequestProgress(actor, order, reminded(2), now)).toBe(false);
+  expect(canRequestProgress(actor, order, reminded(25), now)).toBe(true);
 });

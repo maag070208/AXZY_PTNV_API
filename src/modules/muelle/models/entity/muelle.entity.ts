@@ -14,6 +14,8 @@ export interface MuelleActor {
   isDirection: boolean;
   isAdmin: boolean;
   isFeedbackReviewer: boolean;
+  /** Recursos Humanos (rol del sistema, no bandera de Muelle). */
+  isHr: boolean;
 }
 
 /**
@@ -33,14 +35,13 @@ export const MUELLE_GUEST: MuelleActor = {
   isDirection: false,
   isAdmin: false,
   isFeedbackReviewer: false,
+  isHr: false,
 };
 
 /** Permisos ya resueltos para el front (el servidor valida igual). */
 export interface MuellePermissions {
   canRequest: boolean;
   canCreateOrder: boolean;
-  canRequestQuotation: boolean;
-  canAttendQuotation: boolean;
   canPublishArea: boolean;
   canPublishAll: boolean;
   canSignHead: boolean;
@@ -166,13 +167,16 @@ export interface MuelleOrderRow {
   firstProduct: string;
   itemsCount: number;
   createdAt: Date;
+  /** Seguimiento: paso que falta, a quién le toca y desde cuándo. */
+  pendingStep: "head" | "purchasing" | "order" | "receipt" | null;
+  pendingWith: string[];
+  stepSince: Date;
 }
 
 export interface MuelleOrderDetail extends MuelleOrderRow {
   justification: string;
   urgencyReason: string | null;
   costCenter: string | null;
-  budget: number | null;
   items: MuelleOrderItemRow[];
   signatures: MuelleSignatureRow[];
   attachments: MuelleAttachmentRow[];
@@ -181,29 +185,14 @@ export interface MuelleOrderDetail extends MuelleOrderRow {
   canCancel: boolean;
   /** Paso que le toca firmar a esta persona, si le toca. */
   myStep: string | null;
-  /** Cotización de la que nació la orden, si aplica. */
-  quotation: { id: string; folio: string } | null;
-  /** v3: cotizaciones que Compras captura dentro de la requisición. */
-  purchaseQuotes: MuellePurchaseQuoteRow[];
   /** v3: Nº de OC que captura Compras al comprar. */
   purchaseOrderNumber: string | null;
   /** v3: fecha en que el área confirmó la recepción. */
   receivedAt: Date | null;
-  /** v3: Compras puede agregar, elegir o quitar cotizaciones. */
-  canQuote: boolean;
   /** v3: el área puede confirmar la recepción. */
   canConfirmReceipt: boolean;
-}
-
-export interface MuellePurchaseQuoteRow {
-  id: string;
-  supplierName: string;
-  totalPrice: number;
-  deliveryDays: number | null;
-  notes: string | null;
-  chosen: boolean;
-  fileName: string | null;
-  createdAt: Date;
+  /** Puede pedir avance a quien le toca (una vez cada 24 horas). */
+  canRequestProgress: boolean;
 }
 
 export interface MuelleCatalogRow {
@@ -220,5 +209,4 @@ export interface MuelleDepartmentRow {
   name: string;
   active: boolean;
   costCenter: string | null;
-  budget: number | null;
 }

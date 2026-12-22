@@ -56,31 +56,12 @@ export const createMuelleRouter = (
   router.post("/purchase-orders/:id/reject", asyncHandler(controller.rejectOrder));
   router.post("/purchase-orders/:id/fulfill", asyncHandler(controller.fulfillOrder));
   router.post("/purchase-orders/:id/cancel", asyncHandler(controller.cancelOrder));
-  // v3: cotizaciones dentro de la requisición (solo Compras, en pending_purchasing).
-  router.post("/purchase-orders/:id/quotes", asyncHandler(controller.addPurchaseQuote));
-  router.post(
-    "/purchase-orders/:id/quotes/:quoteId/choose",
-    asyncHandler(controller.choosePurchaseQuote)
-  );
-  router.delete("/purchase-orders/:id/quotes/:quoteId", asyncHandler(controller.removePurchaseQuote));
+  router.post("/purchase-orders/:id/progress", asyncHandler(controller.requestProgress));
   // v3: el área confirma recepción (fulfilled → received).
   router.post("/purchase-orders/:id/receipt", asyncHandler(controller.confirmReceipt));
   router.get(
     "/purchase-orders/:id/attachments/:attachmentId",
     asyncHandler(controller.downloadAttachment)
-  );
-
-  router.get("/quotations", asyncHandler(controller.listQuotations));
-  router.post("/quotations", asyncHandler(controller.createQuotation));
-  router.get("/quotations/:id", asyncHandler(controller.getQuotation));
-  router.post("/quotations/:id/options", asyncHandler(controller.addQuotationOption));
-  router.patch("/quotations/:id/options/:optionId", asyncHandler(controller.updateQuotationOption));
-  router.post("/quotations/:id/ready", asyncHandler(controller.markQuotationReady));
-  router.post("/quotations/:id/choose", asyncHandler(controller.chooseQuotationOption));
-  router.post("/quotations/:id/cancel", asyncHandler(controller.cancelQuotation));
-  router.get(
-    "/quotations/:id/options/:optionId/file",
-    asyncHandler(controller.downloadQuotationOption)
   );
 
   router.get("/catalog", asyncHandler(controller.searchCatalog));
@@ -89,9 +70,9 @@ export const createMuelleRouter = (
   router.patch("/admin/people/:userId", requireAdmin, asyncHandler(controller.updatePersonRoles));
   router.get("/admin/departments", requireAdmin, asyncHandler(controller.departments));
   router.put(
-    "/admin/departments/:departmentId/budget",
+    "/admin/departments/:departmentId/cost-center",
     requireAdmin,
-    asyncHandler(controller.updateDepartmentBudget)
+    asyncHandler(controller.updateDepartmentCostCenter)
   );
 
   // v3 (proveedores, calendario, encuestas, buzón, inicio): después de la sesión.

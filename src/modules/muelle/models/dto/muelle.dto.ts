@@ -4,15 +4,6 @@ import { z } from "zod";
 export const MUELLE_KINDS = ["Manual", "Procedimiento", "Política", "Guía", "Formato"] as const;
 export const MUELLE_PRIORITIES = ["Baja", "Media", "Alta", "Urgente"] as const;
 export const MUELLE_EXPENSE_TYPES = ["Operativo", "Capex", "Mantenimiento"] as const;
-export const MUELLE_QUOTATION_STATUSES = [
-  "requested",
-  "in_review",
-  "ready",
-  "ordered",
-  "cancelled",
-] as const;
-export type MuelleQuotationStatus = (typeof MUELLE_QUOTATION_STATUSES)[number];
-
 export const MUELLE_STATUSES = [
   "pending_head",
   "pending_purchasing",
@@ -102,52 +93,6 @@ export const MuelleManualUpdateDto = z
   .refine((value) => Object.keys(value).length > 0, { message: "EMPTY_UPDATE" });
 export type MuelleManualUpdateInput = z.infer<typeof MuelleManualUpdateDto>;
 
-const isoDate = z
-  .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/)
-  .refine((value) => !Number.isNaN(Date.parse(`${value}T12:00:00`)), { message: "INVALID_DATE" });
-
-export const MuelleQuotationItemDto = z.object({
-  product: z.string().trim().min(1).max(200),
-  quantity: z.coerce.number().positive().max(1_000_000),
-  unit: z.string().trim().min(1).max(30),
-  notes: z.string().trim().max(300).nullish(),
-});
-
-export const MuelleQuotationCreateDto = z.object({
-  items: z.array(MuelleQuotationItemDto).min(1).max(50),
-  neededBy: isoDate.nullish(),
-  details: z.string().trim().max(2000).nullish(),
-  suggestedSupplier: z.string().trim().max(120).nullish(),
-});
-export type MuelleQuotationCreateInput = z.infer<typeof MuelleQuotationCreateDto>;
-
-export const MuelleQuotationOptionItemDto = z.object({
-  quotationItemId: z.string().min(1),
-  unitPrice: z.coerce.number().min(0).max(100_000_000),
-  notes: z.string().trim().max(300).nullish(),
-});
-
-export const MuelleQuotationOptionDto = z
-  .object({
-  supplier: z.string().trim().min(1).max(120),
-  /** Con `items` el total se calcula en servidor; sin ellos es obligatorio. */
-  totalPrice: z.coerce.number().min(0).max(100_000_000).optional(),
-  items: z.array(MuelleQuotationOptionItemDto).min(1).max(50).optional(),
-  deliveryDays: z.coerce.number().int().min(0).max(3650).nullish(),
-  notes: z.string().trim().max(500).nullish(),
-  file: Base64FileSchema.nullish(),
-  })
-  .refine((v) => v.items !== undefined || v.totalPrice !== undefined, {
-    path: ["totalPrice"],
-    message: "TOTAL_OR_ITEMS_REQUIRED",
-  });
-export type MuelleQuotationOptionInput = z.infer<typeof MuelleQuotationOptionDto>;
-
-export const MuelleQuotationChooseDto = z.object({
-  optionId: z.string().min(1),
-});
-
 export const MuelleOrderItemDto = z.object({
   product: z.string().trim().min(1).max(200),
   sku: z.string().trim().max(60).nullish(),
@@ -172,8 +117,6 @@ export const MuelleOrderCreateDto = z
     justification: z.string().trim().min(1).max(2000),
     urgencyReason: z.string().trim().max(1000).nullish(),
     ticketRef: z.string().trim().max(80).nullish(),
-    /** Cotización de origen: la orden la liga y la marca como convertida. */
-    quotationId: z.string().min(1).nullish(),
     items: z.array(MuelleOrderItemDto).min(1).max(100),
     attachments: z.array(Base64FileSchema).max(5).optional(),
   })
@@ -199,18 +142,11 @@ export const MuelleOrderRejectDto = z.object({
 });
 export type MuelleOrderRejectInput = z.infer<typeof MuelleOrderRejectDto>;
 
-/** v3: Compras agrega una cotización dentro de la requisición. */
-export const MuellePurchaseQuoteCreateDto = z.object({
-  supplierName: z.string().trim().min(1).max(120),
-  totalPrice: z.number().positive().max(999_999_999_999),
-  deliveryDays: z.number().int().min(0).max(365).nullable().optional(),
-  notes: z.string().trim().max(500).optional(),
-});
-export type MuellePurchaseQuoteCreateInput = z.infer<typeof MuellePurchaseQuoteCreateDto>;
-
-/** v3: Compras registra el Nº de OC al comprar; proveedor y monto salen de la cotización elegida. */
+/** Gerencia de Compras genera la orden de compra: número, proveedor y monto. */
 export const MuelleFulfillDto = z.object({
   purchaseOrderNumber: z.string().trim().min(1).max(60),
+  supplierName: z.string().trim().min(1).max(120),
+  total: z.coerce.number().positive().max(999_999_999_999),
   comment: z.string().trim().max(500).optional(),
 });
 export type MuelleFulfillInput = z.infer<typeof MuelleFulfillDto>;
@@ -227,8 +163,7 @@ export const MuellePersonRolesDto = z
   .refine((value) => Object.keys(value).length > 0, { message: "EMPTY_UPDATE" });
 export type MuellePersonRolesInput = z.infer<typeof MuellePersonRolesDto>;
 
-export const MuelleDepartmentBudgetDto = z.object({
+export const MuelleDepartmentCostCenterDto = z.object({
   costCenter: z.string().trim().max(80).nullish(),
-  budget: z.coerce.number().min(0).max(1_000_000_000).nullish(),
 });
-export type MuelleDepartmentBudgetInput = z.infer<typeof MuelleDepartmentBudgetDto>;
+export type MuelleDepartmentCostCenterInput = z.infer<typeof MuelleDepartmentCostCenterDto>;

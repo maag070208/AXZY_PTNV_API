@@ -16,6 +16,10 @@ export interface MuelleSurveyRow {
   /** open | closed (la fecha de cierre cuenta aunque nadie la haya cerrado). */
   status: "open" | "closed";
   answered: boolean;
+  /** Abierta, dirigida al actor y sin contestar. */
+  canAnswer: boolean;
+  /** Todo el personal ve los resultados (las anteriores al cambio: solo quien la hizo y Dirección). */
+  publicResults: boolean;
   canViewResults: boolean;
   canClose: boolean;
 }
@@ -48,6 +52,10 @@ export const canCreateSurvey = (actor: MuelleActor, departmentId: string | null)
   return (actor.isHead || actor.isManager) && actor.departmentId === departmentId;
 };
 
+/** La contesta su área, o todo el hotel si no tiene área. */
+export const isSurveyTarget = (actor: MuelleActor, survey: { departmentId: string | null }): boolean =>
+  survey.departmentId === null || survey.departmentId === actor.departmentId;
+
 const SURVEY_SELECT = {
   id: true,
   title: true,
@@ -56,6 +64,7 @@ const SURVEY_SELECT = {
   anonymous: true,
   closesAt: true,
   status: true,
+  publicResults: true,
   createdById: true,
   department: { select: { name: true } },
 } as const;
@@ -68,6 +77,7 @@ type SurveyRecord = {
   anonymous: boolean;
   closesAt: Date;
   status: string;
+  publicResults: boolean;
   createdById: string;
   department: { name: string } | null;
 };
@@ -78,12 +88,13 @@ export class MuelleSurveysService {
     private readonly notifier?: MuelleNotifier
   ) {}
 
-  /** Encuestas que el actor puede ver: las de todo el hotel y las de su área. */
+  /** Todo el personal ve las encuestas con resultados públicos; las anteriores, solo su área. */
   async list(actor: MuelleActor): Promise<MuelleSurveyRow[]> {
     const rows = await this.db.muelleSurvey.findMany({
       where: {
         OR: [
           { departmentId: null },
+          { publicResults: true },
           ...(actor.departmentId ? [{ departmentId: actor.departmentId }] : []),
           ...(actor.isAdmin || actor.isDirection ? [{}] : []),
         ],
@@ -142,6 +153,7 @@ export class MuelleSurveysService {
         anonymous: input.anonymous !== false,
         closesAt,
         status: "open",
+        publicResults: true,
         createdById: actor.id,
         questions: {
           create: input.questions.map((question, index) => ({
@@ -168,6 +180,7 @@ export class MuelleSurveysService {
       },
     });
     if (!survey || !this.canSee(actor, survey)) throw new HttpError(404, "MUELLE_SURVEY_NOT_FOUND");
+    if (!isSurveyTarget(actor, survey)) throw new HttpError(403, "MUELLE_SURVEY_NOT_FOR_YOU");
     if (this.isClosed(survey)) throw new HttpError(409, "MUELLE_SURVEY_CLOSED");
 
     const values: { questionId: string; numericValue: number | null; optionValue: string | null; textValue: string | null }[] = [];
@@ -207,7 +220,7 @@ export class MuelleSurveysService {
     }
   }
 
-  /** Resultados: quien la hizo, Dirección y admin. Sin nombres de quien contestó. */
+  /** Resultados: todo el personal (o quien la hizo, Dirección y admin en las anteriores). Sin nombres de quien contestó. */
   async results(actor: MuelleActor, id: string): Promise<MuelleSurveyResults> {
     const survey = await this.db.muelleSurvey.findUnique({
       where: { id },
@@ -255,14 +268,14 @@ export class MuelleSurveysService {
     await this.db.muelleSurvey.update({ where: { id }, data: { status: "closed", closesAt: new Date() } });
   }
 
-  private canSee(actor: MuelleActor, survey: Pick<SurveyRecord, "departmentId" | "createdById">): boolean {
-    if (survey.departmentId === null) return true;
+  private canSee(actor: MuelleActor, survey: Pick<SurveyRecord, "departmentId" | "createdById" | "publicResults">): boolean {
+    if (survey.departmentId === null || survey.publicResults) return true;
     if (actor.isAdmin || actor.isDirection || survey.createdById === actor.id) return true;
     return actor.departmentId === survey.departmentId;
   }
 
-  private canViewResults(actor: MuelleActor, survey: Pick<SurveyRecord, "createdById">): boolean {
-    return actor.isAdmin || actor.isDirection || survey.createdById === actor.id;
+  private canViewResults(actor: MuelleActor, survey: Pick<SurveyRecord, "createdById" | "publicResults">): boolean {
+    return survey.publicResults || actor.isAdmin || actor.isDirection || survey.createdById === actor.id;
   }
 
   private isClosed(survey: Pick<SurveyRecord, "status" | "closesAt">): boolean {
@@ -280,6 +293,8 @@ export class MuelleSurveysService {
       closesAt: row.closesAt,
       status: this.isClosed(row) ? "closed" : "open",
       answered,
+      canAnswer: !answered && !this.isClosed(row) && isSurveyTarget(actor, row),
+      publicResults: row.publicResults,
       canViewResults: this.canViewResults(actor, row),
       canClose: row.createdById === actor.id || actor.isAdmin,
     };

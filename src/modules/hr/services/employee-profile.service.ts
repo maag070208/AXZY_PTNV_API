@@ -247,7 +247,7 @@ export class EmployeeProfileService {
 
     const result = await this.db.user.updateMany({
       where: { id: { in: userIds } },
-      data: { departmentId, subareaId },
+      data: { departmentId, subareaId, contactUpdatedAt: new Date() },
     });
     return { updated: result.count };
   }
@@ -277,9 +277,16 @@ export class EmployeeProfileService {
       if (!bloodType) throw new HttpError(404, "INVALID_BLOOD_TYPE");
     }
 
+    // El directorio de Muelle muestra estos datos y cuándo cambiaron.
+    const directoryFields = ["name", "middleName", "paternalSurname", "maternalSurname", "jobTitle", "workPhone"] as const;
+    const directoryChanged =
+      departmentChanged ||
+      directoryFields.some((field) => data[field] !== undefined && (data[field] || null) !== (current[field] || null));
+
     await this.db.user.update({
       where: { id },
       data: {
+        ...(directoryChanged ? { contactUpdatedAt: new Date() } : {}),
         // `name` solo se pisa si viene: el expediente es su dueño, pero un
         // guardado parcial (descuentos, foto) no debe borrarlo.
         ...(data.name !== undefined ? { name: data.name.trim() } : {}),

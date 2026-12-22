@@ -1,4 +1,6 @@
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
+import { HttpError } from "@core/middlewares/error.middleware";
+import type { MuelleContactInput } from "../models/dto/muelle-v3.dto";
 import type { MuelleActor } from "../models/entity/muelle.entity";
 import { isAreaApprover } from "./muelle-flow";
 import type { MuelleCalendarService, MuelleCalendarEventRow } from "./muelle-calendar.service";
@@ -16,9 +18,52 @@ export interface MuelleDirectoryRow {
   id: string;
   name: string;
   jobTitle: string | null;
+  departmentId: string | null;
   departmentName: string | null;
   birthMonthDay: string | null;
+  phoneExtension: string | null;
+  /** Celular del hotel; el personal nunca se publica. */
+  workPhone: string | null;
+  workEmail: string | null;
+  contactUpdatedAt: Date | null;
+  canEdit: boolean;
 }
+
+/** Cada quien edita su contacto; RH y el admin de Muelle, el de cualquiera. */
+export const canEditContact = (actor: MuelleActor, userId: string): boolean =>
+  actor.id === userId || actor.isHr || actor.isAdmin;
+
+const DIRECTORY_SELECT = {
+  id: true,
+  name: true,
+  middleName: true,
+  paternalSurname: true,
+  maternalSurname: true,
+  jobTitle: true,
+  departmentId: true,
+  department: { select: { name: true } },
+  birthMonthDay: true,
+  phoneExtension: true,
+  workPhone: true,
+  workEmail: true,
+  contactUpdatedAt: true,
+} as const;
+
+type DirectoryRecord = Prisma.UserGetPayload<{ select: typeof DIRECTORY_SELECT }>;
+
+const toDirectoryRow = (actor: MuelleActor, row: DirectoryRecord): MuelleDirectoryRow => ({
+  id: row.id,
+  name: [row.name, row.middleName, row.paternalSurname, row.maternalSurname].filter(Boolean).join(" "),
+  jobTitle: row.jobTitle,
+  departmentId: row.departmentId,
+  departmentName: row.department?.name ?? null,
+  birthMonthDay: row.birthMonthDay,
+  phoneExtension: row.phoneExtension,
+  workPhone: row.workPhone,
+  workEmail: row.workEmail,
+  contactUpdatedAt: row.contactUpdatedAt,
+  canEdit: canEditContact(actor, row.id),
+});
 
 export interface MuelleHomeExtras {
   upcomingEvents: MuelleCalendarEventRow[];
@@ -49,39 +94,67 @@ export class MuelleHomeService {
     return {
       upcomingEvents,
       birthdays,
-      surveysPending: surveys.filter((survey) => survey.status === "open" && !survey.answered),
+      surveysPending: surveys.filter((survey) => survey.canAnswer),
       myBirthday: me?.birthMonthDay ?? null,
       toReceive,
     };
   }
 
-  /** Directorio de personas activas (v3): nombre, área, puesto y cumpleaños (MM-DD). */
-  async directory(query?: string): Promise<MuelleDirectoryRow[]> {
-    const q = query?.trim();
+  /** Directorio de personas activas. Cada palabra buscada debe aparecer en el nombre, área, puesto o contacto. */
+  async directory(actor: MuelleActor, query?: string): Promise<MuelleDirectoryRow[]> {
+    const words = query?.trim().split(/\s+/).filter(Boolean) ?? [];
     const rows = await this.db.user.findMany({
       where: {
         active: true,
-        ...(q
-          ? {
-              OR: [
-                { name: { contains: q, mode: "insensitive" } },
-                { department: { name: { contains: q, mode: "insensitive" } } },
-                { jobTitle: { contains: q, mode: "insensitive" } },
-              ],
-            }
-          : {}),
+        AND: words.map((word) => {
+          const contains = { contains: word, mode: "insensitive" as const };
+          return {
+            OR: [
+              { name: contains },
+              { middleName: contains },
+              { paternalSurname: contains },
+              { maternalSurname: contains },
+              { jobTitle: contains },
+              { department: { name: contains } },
+              { phoneExtension: contains },
+            ],
+          };
+        }),
       },
-      select: { id: true, name: true, jobTitle: true, birthMonthDay: true, department: { select: { name: true } } },
-      orderBy: { name: "asc" },
-      take: 500,
+      select: DIRECTORY_SELECT,
+      orderBy: [{ name: "asc" }, { paternalSurname: "asc" }],
+      take: 2000,
     });
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      jobTitle: row.jobTitle,
-      departmentName: row.department?.name ?? null,
-      birthMonthDay: row.birthMonthDay,
-    }));
+    return rows.map((row) => toDirectoryRow(actor, row));
+  }
+
+  /** Guarda solo los datos de contacto presentes; "" los limpia. */
+  async updateContact(actor: MuelleActor, userId: string, input: MuelleContactInput): Promise<MuelleDirectoryRow> {
+    if (!canEditContact(actor, userId)) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
+    const person = await this.db.user.findFirst({ where: { id: userId, active: true }, select: { id: true } });
+    if (!person) throw new HttpError(404, "MUELLE_PERSON_NOT_FOUND");
+    const clean = (value: string | null | undefined) => (value === undefined ? undefined : value || null);
+    const row = await this.db.user.update({
+      where: { id: userId },
+      data: {
+        birthMonthDay: input.birthMonthDay,
+        phoneExtension: clean(input.phoneExtension),
+        workPhone: clean(input.workPhone),
+        workEmail: clean(input.workEmail),
+        contactUpdatedAt: new Date(),
+      },
+      select: DIRECTORY_SELECT,
+    });
+    return toDirectoryRow(actor, row);
+  }
+
+  /** Áreas activas, para elegir quién contesta una encuesta. */
+  areas(): Promise<{ id: string; name: string }[]> {
+    return this.db.department.findMany({
+      where: { active: true },
+      select: { id: true, name: true },
+      orderBy: { name: "asc" },
+    });
   }
 
   /** Cumpleaños de personas activas cuyo `birthMonthDay` cae en el mes actual. */

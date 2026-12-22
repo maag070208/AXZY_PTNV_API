@@ -26,13 +26,14 @@ export const createMuelleV3Router = (controller: MuelleV3Controller): Router => 
   router.post("/surveys/:id/close", asyncHandler(controller.closeSurvey));
 
   router.post("/feedback", asyncHandler(controller.createFeedback));
-  router.get("/feedback/mine", asyncHandler(controller.myFeedback));
   router.get("/feedback", asyncHandler(controller.listFeedback));
   router.patch("/feedback/:id", asyncHandler(controller.reviewFeedback));
+  router.put("/feedback/:id/support", asyncHandler(controller.supportFeedback));
 
-  router.put("/me/birthday", asyncHandler(controller.setBirthday));
   router.get("/home", asyncHandler(controller.home));
   router.get("/directory", asyncHandler(controller.directory));
+  router.put("/directory/:id/contact", asyncHandler(controller.updateContact));
+  router.get("/areas", asyncHandler(controller.areas));
 
   return router;
 };

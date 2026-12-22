@@ -21,6 +21,9 @@ type OrderForRules = {
 export const isMuelleAdmin = (systemRole: string, flag: boolean | undefined): boolean =>
   systemRole === "ADMIN" || Boolean(flag);
 
+/** Rol del sistema de Recursos Humanos: responde el buzón público y edita contactos del directorio. */
+const HR_ROLE = "HUMAN_RESOURCES";
+
 /** Banderas de Muelle de una persona y las reglas que se derivan de ellas. */
 export class MuelleRolesService {
   constructor(private readonly db: PrismaClient) {}
@@ -34,6 +37,7 @@ export class MuelleRolesService {
         name: true,
         active: true,
         role: true,
+        extraRoles: { select: { role: true } },
         departmentId: true,
         department: { select: { name: true } },
         muelleRoles: {
@@ -58,6 +62,7 @@ export class MuelleRolesService {
       isDirection: flags?.isDirection ?? false,
       isFeedbackReviewer: flags?.isFeedbackReviewer ?? false,
       isAdmin: isMuelleAdmin(user.role, flags?.isAdmin),
+      isHr: [user.role, ...user.extraRoles.map((extra) => extra.role)].includes(HR_ROLE),
     };
   }
 
@@ -66,8 +71,6 @@ export class MuelleRolesService {
     return {
       canRequest: Boolean(actor.departmentId),
       canCreateOrder: canCreateOrder(actor),
-      canRequestQuotation: canCreateOrder(actor),
-      canAttendQuotation: actor.isPurchasing,
       canPublishArea: actor.isAdmin || approver,
       canPublishAll: actor.isAdmin,
       canSignHead: approver,
@@ -94,11 +97,6 @@ export class MuelleRolesService {
     if (actor.isAdmin || actor.isPurchasing || actor.isDirection) return true;
     if (order.requesterId === actor.id) return true;
     return isAreaApprover(actor) && actor.departmentId === order.departmentId;
-  }
-
-  /** Solicitud de cotización: la ve quien la pidió, su área (jefe/gerente), Compras y admin. */
-  canViewQuotation(actor: MuelleActor, quotation: OrderForRules): boolean {
-    return this.canViewOrder(actor, quotation);
   }
 
   canFulfill(actor: MuelleActor, order: OrderForRules): boolean {
@@ -140,6 +138,41 @@ export class MuelleRolesService {
       this.db.muellePersonRole.findMany({ where: { isPurchasing: true, user: { active: true } }, ...nameOf }),
     ]);
     return { head: head.map((r) => r.user.name), purchasing: purchasing.map((r) => r.user.name) };
+  }
+
+  /** Nombres de los jefes de varias áreas y de Compras (para "Le toca a…" en las listas). */
+  async signerNames(departmentIds: string[]): Promise<{ heads: Map<string, string[]>; purchasing: string[] }> {
+    const people = await this.db.muellePersonRole.findMany({
+      where: {
+        user: { active: true },
+        OR: [
+          { isPurchasing: true },
+          { OR: [{ isHead: true }, { isManager: true }], user: { departmentId: { in: [...new Set(departmentIds)] } } },
+        ],
+      },
+      select: {
+        isHead: true,
+        isManager: true,
+        isPurchasing: true,
+        user: { select: { name: true, departmentId: true } },
+      },
+      orderBy: { user: { name: "asc" } },
+    });
+    const heads = new Map<string, string[]>();
+    for (const { user, isHead, isManager } of people) {
+      if (!user.departmentId || !(isHead || isManager)) continue;
+      heads.set(user.departmentId, [...(heads.get(user.departmentId) ?? []), user.name]);
+    }
+    return { heads, purchasing: people.filter((p) => p.isPurchasing).map((p) => p.user.name) };
+  }
+
+  /** Recursos Humanos por su rol del sistema (principal o adicional). */
+  async hrUserIds(): Promise<string[]> {
+    const rows = await this.db.user.findMany({
+      where: { active: true, OR: [{ role: HR_ROLE }, { extraRoles: { some: { role: HR_ROLE } } }] },
+      select: { id: true },
+    });
+    return rows.map((r) => r.id);
   }
 
   /** Personas activas: de un área, o de todo el hotel si `departmentId` es null (v3). */

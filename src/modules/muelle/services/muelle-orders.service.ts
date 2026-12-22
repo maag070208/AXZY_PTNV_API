@@ -4,7 +4,6 @@ import { deleteObject, downloadObject, uploadObject } from "@core/services/stora
 import type {
   MuelleFulfillInput,
   MuelleOrderCreateInput,
-  MuellePurchaseQuoteCreateInput,
   MuelleStatus,
 } from "../models/dto/muelle.dto";
 import type {
@@ -20,15 +19,17 @@ import { MuelleNotifier } from "./muelle-notifier.service";
 import {
   MUELLE_NEXT_STATUS,
   MUELLE_OPEN_STATUSES,
-  bestOptionText,
   canConfirmReceipt,
   canCreateOrder,
-  canManagePurchaseQuotes,
+  canRequestProgress,
   creationSignatures,
   folioOf,
   initialStatusFor,
   isAreaApprover,
+  pendingStepOf,
+  REMINDER_STEP,
   signStepFor,
+  stepSinceOf,
   totalOf,
 } from "./muelle-flow";
 import { MuelleRolesService } from "./muelle-roles.service";
@@ -63,27 +64,20 @@ const rowSelect = {
   requester: { select: { name: true } },
   department: { select: { name: true } },
   items: { select: { product: true }, orderBy: { id: "asc" }, take: 1 },
+  // Último movimiento: de ahí sale cuánto lleva en el paso actual.
+  signatures: {
+    where: { step: { not: REMINDER_STEP } },
+    select: { step: true, createdAt: true },
+    orderBy: { createdAt: "desc" },
+    take: 1,
+  },
   _count: { select: { items: true } },
 } as const;
 
 const detailSelect = {
   ...rowSelect,
-  quotation: { select: { id: true, folio: true } },
   purchaseOrderNumber: true,
   receivedAt: true,
-  purchaseQuotes: {
-    select: {
-      id: true,
-      supplierName: true,
-      totalPrice: true,
-      deliveryDays: true,
-      notes: true,
-      chosen: true,
-      fileName: true,
-      createdAt: true,
-    },
-    orderBy: { createdAt: "asc" },
-  },
   justification: true,
   urgencyReason: true,
   items: {
@@ -113,7 +107,7 @@ const detailSelect = {
     select: { id: true, fileName: true, mimeType: true, sizeBytes: true, createdAt: true },
     orderBy: { createdAt: "asc" },
   },
-  department: { select: { name: true, muelleBudget: { select: { costCenter: true, budget: true } } } },
+  department: { select: { name: true, muelleBudget: { select: { costCenter: true } } } },
 } as const;
 
 type RowRecord = Prisma.MuellePurchaseOrderGetPayload<{ select: typeof rowSelect }>;
@@ -140,7 +134,7 @@ export class MuelleOrdersService {
       orderBy: { createdAt: "desc" },
       take: 200,
     });
-    return rows.map((row) => this.toRow(row));
+    return this.toRows(rows);
   }
 
   async summary(actor: MuelleActor) {
@@ -165,9 +159,9 @@ export class MuelleOrdersService {
     ]);
 
     return {
-      myOrders: myOrders.map((row) => this.toRow(row)),
+      myOrders: await this.toRows(myOrders),
       myOrdersCount,
-      toSign: { count: toSignCount, items: toSign.map((row) => this.toRow(row)) },
+      toSign: { count: toSignCount, items: await this.toRows(toSign) },
     };
   }
 
@@ -192,10 +186,7 @@ export class MuelleOrdersService {
     return {
       toSign,
       inProcess,
-      items: rows.map((row) => ({
-        ...this.toRow(row),
-        myTurn: signStepFor(actor, row) !== null,
-      })),
+      items: (await this.toRows(rows)).map((row) => ({ ...row, myTurn: signStepFor(actor, row) !== null })),
     };
   }
 
@@ -206,20 +197,8 @@ export class MuelleOrdersService {
     });
     if (!order) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
     if (!this.roles.canViewOrder(actor, order)) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
-    return this.toDetail(actor, order);
-  }
-
-  /** La cotización de origen debe ser del actor, estar lista y tener opción elegida. */
-  private async assertQuotationReady(actor: MuelleActor, quotationId: string): Promise<void> {
-    const quotation = await this.db.muelleQuotation.findUnique({
-      where: { id: quotationId },
-      select: { requesterId: true, status: true, chosenOptionId: true },
-    });
-    if (!quotation) throw new HttpError(404, "MUELLE_QUOTATION_NOT_FOUND");
-    if (quotation.requesterId !== actor.id) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
-    if (quotation.status !== "ready" || !quotation.chosenOptionId) {
-      throw new HttpError(409, "MUELLE_QUOTATION_INVALID_STATUS");
-    }
+    const [pendingWith] = await this.pendingNames([order]);
+    return this.toDetail(actor, order, pendingWith);
   }
 
   /** Valida que el actor puede crear órdenes y devuelve el nombre de su área. */
@@ -251,7 +230,6 @@ export class MuelleOrdersService {
   async create(actor: MuelleActor, input: MuelleOrderCreateInput): Promise<MuelleOrderDetail> {
     const departmentName = await this.assertCanCreate(actor);
     await this.assertRouteComplete(actor);
-    if (input.quotationId) await this.assertQuotationReady(actor, input.quotationId);
 
     // Los adjuntos viajan en base64: se suben antes de la transacción. Si algo
     // falla, se borran los objetos ya subidos para no dejar huérfanos.
@@ -288,9 +266,7 @@ export class MuelleOrdersService {
   }
 
   /**
-   * Inserta la orden dentro de la transacción. Si viene de una cotización, la
-   * liga en el mismo commit; el UPDATE exige `ready`, así dos envíos simultáneos
-   * no crean dos órdenes para la misma cotización.
+   * Inserta la requisición dentro de la transacción, con su historial inicial.
    */
   private async insertOrder(
     tx: Prisma.TransactionClient,
@@ -341,14 +317,6 @@ export class MuelleOrdersService {
     });
 
     await this.catalog.upsertMany(tx, input.items);
-
-    if (input.quotationId) {
-      const linked = await tx.muelleQuotation.updateMany({
-        where: { id: input.quotationId, requesterId: actor.id, status: "ready" },
-        data: { status: "ordered", purchaseOrderId: created.id },
-      });
-      if (linked.count !== 1) throw new HttpError(409, "MUELLE_QUOTATION_INVALID_STATUS");
-    }
     return created;
   }
 
@@ -385,14 +353,6 @@ export class MuelleOrdersService {
     const nextStatus = MUELLE_NEXT_STATUS[order.status as MuelleStatus];
     if (!nextStatus) throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
 
-    // v3: Compras no autoriza sin una cotización elegida; su firma guarda la mejor opción.
-    let signatureComment = comment?.trim() || null;
-    if (order.status === "pending_purchasing") {
-      const chosen = await this.chosenPurchaseQuote(id);
-      if (!chosen) throw new HttpError(409, "MUELLE_QUOTE_REQUIRED");
-      signatureComment = bestOptionText(chosen.supplierName, decimalToNumber(chosen.totalPrice) ?? 0);
-    }
-
     await withSerializable(this.db, async (tx) => {
       const updated = await tx.muellePurchaseOrder.updateMany({
         where: { id, status: order.status },
@@ -405,7 +365,7 @@ export class MuelleOrdersService {
           step,
           action: "approved",
           personId: actor.id,
-          comment: signatureComment,
+          comment: comment?.trim() || null,
         },
       });
     });
@@ -456,18 +416,14 @@ export class MuelleOrdersService {
     if (!actor.isPurchasing) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
     if (order.status !== "authorized") throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
 
-    // v3: proveedor y monto salen de la cotización elegida al comprar.
-    const chosen = await this.chosenPurchaseQuote(id);
     const purchaseOrderNumber = input.purchaseOrderNumber.trim();
+    const supplierName = input.supplierName.trim();
+    const total = round2(input.total);
 
     await withSerializable(this.db, async (tx) => {
       const updated = await tx.muellePurchaseOrder.updateMany({
         where: { id, status: "authorized" },
-        data: {
-          status: "fulfilled",
-          purchaseOrderNumber,
-          ...(chosen ? { supplier: chosen.supplierName, total: chosen.totalPrice } : {}),
-        },
+        data: { status: "fulfilled", purchaseOrderNumber, supplier: supplierName, total },
       });
       if (updated.count === 0) throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
       await tx.muellePurchaseOrderSignature.create({
@@ -476,9 +432,10 @@ export class MuelleOrdersService {
           step: "fulfilled",
           action: "fulfilled",
           personId: actor.id,
-          comment: input.comment?.trim() || `Nº de OC ${purchaseOrderNumber}`,
+          comment: input.comment?.trim() || null,
         },
       });
+      await this.recordPurchase(tx, id, supplierName, total);
     });
 
     const detail = await this.get(actor, id);
@@ -519,99 +476,44 @@ export class MuelleOrdersService {
     return detail;
   }
 
-  /** Cotización elegida de la orden (v3), si ya hay una. */
-  private async chosenPurchaseQuote(orderId: string) {
-    return this.db.muellePurchaseQuote.findFirst({
-      where: { purchaseOrderId: orderId, chosen: true },
-      select: { supplierName: true, totalPrice: true },
-    });
-  }
-
-  /** Compras cotiza solo mientras la orden está en `pending_purchasing`. */
-  private async assertCanQuote(actor: MuelleActor, id: string): Promise<void> {
-    const order = await this.db.muellePurchaseOrder.findUnique({
-      where: { id },
-      select: { status: true, departmentId: true },
-    });
-    if (!order) throw new HttpError(404, "MUELLE_ORDER_NOT_FOUND");
-    if (!actor.isPurchasing) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
-    if (!canManagePurchaseQuotes(actor, order)) {
-      throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
-    }
-  }
-
   /**
-   * v3: Compras agrega una cotización. Si el proveedor no está en el catálogo se
-   * agrega solo; si está inactivo, no se puede cotizar. La primera queda elegida.
+   * Deja la compra en el historial del proveedor (lo suma `MuelleSuppliersService`).
+   * Si el proveedor no está en el catálogo se agrega; si está inactivo, no se le compra.
    */
-  async addPurchaseQuote(
-    actor: MuelleActor,
-    id: string,
-    input: MuellePurchaseQuoteCreateInput
-  ): Promise<MuelleOrderDetail> {
-    await this.assertCanQuote(actor, id);
-    const supplierName = input.supplierName.trim();
-
-    await withSerializable(this.db, async (tx) => {
-      const existing = await tx.muellePurchaseQuote.count({ where: { purchaseOrderId: id } });
-      const found = await tx.muelleSupplier.findUnique({
-        where: { name: supplierName },
-        select: { id: true, active: true },
-      });
-      if (found && !found.active) throw new HttpError(409, "MUELLE_SUPPLIER_INACTIVE");
-      const supplierId =
-        found?.id ?? (await tx.muelleSupplier.create({ data: { name: supplierName }, select: { id: true } })).id;
-
-      await tx.muellePurchaseQuote.create({
-        data: {
-          purchaseOrderId: id,
-          supplierId,
-          supplierName,
-          totalPrice: round2(input.totalPrice),
-          deliveryDays: input.deliveryDays ?? null,
-          notes: input.notes?.trim() || null,
-          chosen: existing === 0,
-        },
-      });
+  private async recordPurchase(
+    tx: Prisma.TransactionClient,
+    orderId: string,
+    supplierName: string,
+    totalPrice: number
+  ): Promise<void> {
+    const found = await tx.muelleSupplier.findUnique({
+      where: { name: supplierName },
+      select: { id: true, active: true },
     });
-
-    return this.get(actor, id);
+    if (found && !found.active) throw new HttpError(409, "MUELLE_SUPPLIER_INACTIVE");
+    const supplierId =
+      found?.id ?? (await tx.muelleSupplier.create({ data: { name: supplierName }, select: { id: true } })).id;
+    await tx.muellePurchaseQuote.updateMany({ where: { purchaseOrderId: orderId }, data: { chosen: false } });
+    await tx.muellePurchaseQuote.create({
+      data: { purchaseOrderId: orderId, supplierId, supplierName, totalPrice, chosen: true },
+    });
   }
 
-  /** v3: Compras elige la mejor cotización; solo una queda elegida. */
-  async choosePurchaseQuote(actor: MuelleActor, id: string, quoteId: string): Promise<MuelleOrderDetail> {
-    await this.assertCanQuote(actor, id);
+  /** "Pedir avance": avisa a quien le toca y queda en el historial. */
+  async requestProgress(actor: MuelleActor, id: string): Promise<MuelleOrderDetail> {
+    const detail = await this.get(actor, id);
+    if (!detail.canRequestProgress) throw new HttpError(409, "MUELLE_PROGRESS_NOT_AVAILABLE");
     await withSerializable(this.db, async (tx) => {
-      const quote = await tx.muellePurchaseQuote.findFirst({
-        where: { id: quoteId, purchaseOrderId: id },
-        select: { id: true },
+      const signatures = await tx.muellePurchaseOrderSignature.findMany({
+        where: { orderId: id, step: REMINDER_STEP },
+        select: { step: true, createdAt: true },
       });
-      if (!quote) throw new HttpError(404, "MUELLE_QUOTE_NOT_FOUND");
-      await tx.muellePurchaseQuote.updateMany({ where: { purchaseOrderId: id }, data: { chosen: false } });
-      await tx.muellePurchaseQuote.update({ where: { id: quoteId }, data: { chosen: true } });
-    });
-    return this.get(actor, id);
-  }
-
-  /** v3: Compras quita una cotización; si era la elegida, la primera restante pasa a elegida. */
-  async removePurchaseQuote(actor: MuelleActor, id: string, quoteId: string): Promise<MuelleOrderDetail> {
-    await this.assertCanQuote(actor, id);
-    await withSerializable(this.db, async (tx) => {
-      const quote = await tx.muellePurchaseQuote.findFirst({
-        where: { id: quoteId, purchaseOrderId: id },
-        select: { id: true, chosen: true },
+      if (!canRequestProgress(actor, detail, signatures)) throw new HttpError(409, "MUELLE_PROGRESS_NOT_AVAILABLE");
+      await tx.muellePurchaseOrderSignature.create({
+        data: { orderId: id, step: REMINDER_STEP, action: "reminded", personId: actor.id },
       });
-      if (!quote) throw new HttpError(404, "MUELLE_QUOTE_NOT_FOUND");
-      await tx.muellePurchaseQuote.delete({ where: { id: quoteId } });
-      if (quote.chosen) {
-        const next = await tx.muellePurchaseQuote.findFirst({
-          where: { purchaseOrderId: id },
-          orderBy: { createdAt: "asc" },
-          select: { id: true },
-        });
-        if (next) await tx.muellePurchaseQuote.update({ where: { id: next.id }, data: { chosen: true } });
-      }
     });
+    await this.notifier.notify("reminder", this.notifyPayload(detail));
     return this.get(actor, id);
   }
 
@@ -648,7 +550,7 @@ export class MuelleOrdersService {
     return detail;
   }
 
-  /** Descarga de una cotización adjunta, solo para quien puede ver la orden. */
+  /** Descarga de un adjunto, solo para quien puede ver la orden. */
   async attachment(
     actor: MuelleActor,
     orderId: string,
@@ -733,12 +635,36 @@ export class MuelleOrdersService {
     const rows = await tx.$queryRaw<{ next: number }[]>`
       SELECT COALESCE(MAX(CAST(SUBSTRING("folio" FROM 4) AS INTEGER)), 0) + 1 AS "next"
       FROM "muelle_purchase_orders"
-      WHERE "folio" ~ '^OC-[0-9]+$'
+      WHERE "folio" ~ '^(OC|RQ)-[0-9]+$'
     `;
     return folioOf(Number(rows[0]?.next ?? 1));
   }
 
-  private toRow(row: RowRecord): MuelleOrderRow {
+  /** Filas con el nombre de a quién le toca cada una (una sola consulta de roles para todas). */
+  private async toRows(rows: RowRecord[]): Promise<MuelleOrderRow[]> {
+    const names = await this.pendingNames(rows);
+    return rows.map((row, index) => this.toRow(row, names[index]));
+  }
+
+  private async pendingNames(
+    rows: { status: string; departmentId: string; requester: { name: string } }[]
+  ): Promise<string[][]> {
+    const steps = rows.map((row) => pendingStepOf(row.status));
+    const signers = steps.some((step) => step && step !== "receipt")
+      ? await this.roles.signerNames(rows.filter((_, i) => steps[i] === "head").map((row) => row.departmentId))
+      : { heads: new Map<string, string[]>(), purchasing: [] };
+    return rows.map((row, i) => {
+      const step = steps[i];
+      if (step === "head") return signers.heads.get(row.departmentId) ?? [];
+      if (step === "receipt") return [row.requester.name];
+      return step ? signers.purchasing : [];
+    });
+  }
+
+  private toRow(
+    row: Omit<RowRecord, "signatures"> & { signatures: { step: string; createdAt: Date }[] },
+    pendingWith: string[]
+  ): MuelleOrderRow {
     return {
       id: row.id,
       folio: row.folio,
@@ -756,10 +682,13 @@ export class MuelleOrdersService {
       firstProduct: row.items[0]?.product ?? "",
       itemsCount: row._count.items,
       createdAt: row.createdAt,
+      pendingStep: pendingStepOf(row.status),
+      pendingWith,
+      stepSince: stepSinceOf(row.createdAt, row.signatures),
     };
   }
 
-  private toDetail(actor: MuelleActor, row: DetailRecord): MuelleOrderDetail {
+  private toDetail(actor: MuelleActor, row: DetailRecord, pendingWith: string[]): MuelleOrderDetail {
     const myStep = signStepFor(actor, row);
     const items: MuelleOrderItemRow[] = row.items.map((item) => {
       const unitPrice = decimalToNumber(item.unitPrice);
@@ -794,11 +723,10 @@ export class MuelleOrdersService {
     }));
 
     return {
-      ...this.toRow(row),
+      ...this.toRow(row, pendingWith),
       justification: row.justification,
       urgencyReason: row.urgencyReason,
       costCenter: row.department.muelleBudget?.costCenter ?? null,
-      budget: decimalToNumber(row.department.muelleBudget?.budget),
       items,
       signatures,
       attachments,
@@ -806,21 +734,10 @@ export class MuelleOrdersService {
       canFulfill: this.roles.canFulfill(actor, row),
       canCancel: this.roles.canCancel(actor, row),
       myStep,
-      quotation: row.quotation,
-      purchaseQuotes: row.purchaseQuotes.map((quote) => ({
-        id: quote.id,
-        supplierName: quote.supplierName,
-        totalPrice: decimalToNumber(quote.totalPrice) ?? 0,
-        deliveryDays: quote.deliveryDays,
-        notes: quote.notes,
-        chosen: quote.chosen,
-        fileName: quote.fileName,
-        createdAt: quote.createdAt,
-      })),
       purchaseOrderNumber: row.purchaseOrderNumber,
       receivedAt: row.receivedAt,
-      canQuote: canManagePurchaseQuotes(actor, row),
       canConfirmReceipt: canConfirmReceipt(actor, row),
+      canRequestProgress: canRequestProgress(actor, row, row.signatures),
     };
   }
 
