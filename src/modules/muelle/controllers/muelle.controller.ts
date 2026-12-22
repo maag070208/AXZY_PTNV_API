@@ -30,7 +30,7 @@ const actorOf = (res: Response): MuelleActor => {
   return actor;
 };
 
-const sendFile = (
+export const sendFile = (
   res: Response,
   file: { buffer: Buffer; fileName: string; mimeType: string | null }
 ) => {

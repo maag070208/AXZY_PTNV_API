@@ -32,6 +32,21 @@ export const createMuelleV3Router = (controller: MuelleV3Controller): Router => 
   router.patch("/feedback/:id", asyncHandler(controller.reviewFeedback));
   router.put("/feedback/:id/support", asyncHandler(controller.supportFeedback));
 
+  router.get("/support/me", asyncHandler(controller.mySupport));
+  router.get("/support/team", asyncHandler(controller.supportTeam));
+  router.get("/support/report", asyncHandler(controller.supportReport));
+  router.put("/support/settings", asyncHandler(controller.updateSupportSettings));
+  router.get("/support/people/:id", asyncHandler(controller.personSupport));
+  router.post("/support/people/:id/adjustments", asyncHandler(controller.adjustSupportPoints));
+  router.get("/support/goals", asyncHandler(controller.listSupportGoals));
+  router.post("/support/goals", asyncHandler(controller.createSupportGoal));
+  router.delete("/support/goals/:id", asyncHandler(controller.removeSupportGoal));
+  router.post("/support/actions", asyncHandler(controller.createSupportAction));
+  router.delete("/support/actions/:id", asyncHandler(controller.removeSupportAction));
+  router.post("/support/actions/:id/submit", asyncHandler(controller.submitSupportAction));
+  router.post("/support/actions/:id/review", asyncHandler(controller.reviewSupportAction));
+  router.get("/support/actions/:id/evidence", asyncHandler(controller.supportEvidence));
+
   router.get("/home", asyncHandler(controller.home));
   router.get("/directory", asyncHandler(controller.directory));
   router.put("/directory/:id/contact", asyncHandler(controller.updateContact));

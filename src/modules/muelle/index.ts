@@ -9,6 +9,7 @@ import { MuelleSuppliersService } from "./services/muelle-suppliers.service";
 import { MuelleCalendarService } from "./services/muelle-calendar.service";
 import { MuelleSurveysService } from "./services/muelle-surveys.service";
 import { MuelleFeedbackService } from "./services/muelle-feedback.service";
+import { MuelleSupportService } from "./services/muelle-support.service";
 import { MuelleHomeService } from "./services/muelle-home.service";
 import { MuelleAdminService } from "./services/muelle-admin.service";
 import { MuelleAnnouncementsService } from "./services/muelle-announcements.service";
@@ -50,8 +51,9 @@ export const createMuelleModule = (deps: MuelleModuleDeps) => {
   const calendar = new MuelleCalendarService(db);
   const surveys = new MuelleSurveysService(db, notifier);
   const feedback = new MuelleFeedbackService(db, roles, notifier);
+  const support = new MuelleSupportService(db, roles, notifier);
   const home = new MuelleHomeService(db, calendar, surveys);
-  const v3Controller = new MuelleV3Controller({ suppliers, calendar, surveys, feedback, home });
+  const v3Controller = new MuelleV3Controller({ suppliers, calendar, surveys, feedback, home, support });
 
   return { router: createMuelleRouter(controller, roles, createMuelleV3Router(v3Controller)), roles };
 };

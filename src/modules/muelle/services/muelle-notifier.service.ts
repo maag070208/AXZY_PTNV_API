@@ -156,6 +156,21 @@ export class MuelleNotifier {
     }
   }
 
+  /** Apoyo al personal: a la persona, o a quien le toca validar. Nunca dice puntajes. */
+  async notifySupport(
+    event: "assigned" | "submitted" | "approved" | "returned" | "adjusted",
+    recipients: string[],
+    detail: string
+  ): Promise<void> {
+    try {
+      if (recipients.length === 0) return;
+      const lng = await systemLanguage();
+      await this.deliver(recipients, t(`muelle.notifications.support_${event}`, {}, lng), detail);
+    } catch {
+      // Best-effort: el cambio ya quedó guardado.
+    }
+  }
+
   /** v3: encuesta nueva para quienes deben contestarla (su área, o todo el hotel). */
   async notifySurvey(title: string, departmentId: string | null): Promise<void> {
     try {

@@ -39,7 +39,7 @@ const MuellePrioritySchema = z.enum(MUELLE_PRIORITIES);
 const MuelleExpenseTypeSchema = z.enum(MUELLE_EXPENSE_TYPES);
 
 /** Archivo en base64 SIN el prefijo `data:` (el navegador lo quita). */
-const Base64FileSchema = z.object({
+export const Base64FileSchema = z.object({
   fileName: z.string().trim().min(1).max(255),
   mimeType: z.string().trim().max(160).nullish(),
   base64: z.string().min(1),

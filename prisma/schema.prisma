@@ -146,6 +146,7 @@ model Department {
   muelleCalendarEvents MuelleCalendarEvent[]
   muelleSurveys        MuelleSurvey[]
   muelleFeedback       MuelleFeedback[]
+  muelleSupportGoals   MuelleSupportGoal[]
 
   @@map("departments")
 }
@@ -291,6 +292,14 @@ model User {
   muelleFeedbackSupports MuelleFeedbackSupport[]
   muelleFeedbackSent   MuelleFeedback[]               @relation("MuelleFeedbackSender")
   muelleFeedbackRevised MuelleFeedback[]              @relation("MuelleFeedbackReviewer")
+  muelleSupportGoals         MuelleSupportGoal[]     @relation("MuelleSupportGoalPerson")
+  muelleSupportGoalsCreated  MuelleSupportGoal[]     @relation("MuelleSupportGoalAuthor")
+  muelleSupportActions       MuelleSupportAction[]   @relation("MuelleSupportActionPerson")
+  muelleSupportActionsMade   MuelleSupportAction[]   @relation("MuelleSupportActionAuthor")
+  muelleSupportActionsReviewed MuelleSupportAction[] @relation("MuelleSupportActionReviewer")
+  muelleSupportPoints        MuelleSupportPoint[]    @relation("MuelleSupportPointPerson")
+  muelleSupportPointsGiven   MuelleSupportPoint[]    @relation("MuelleSupportPointApprover")
+  muelleSupportSettings      MuelleSupportSettings[]
   custodiedLoans       Loan[]                         @relation("LoanCustodian")
   custodiedReturns     LoanReturn[]                   @relation("LoanReturnCustodian")
 
@@ -3846,4 +3855,86 @@ model MuelleFeedbackSupport {
   @@id([feedbackId, userId])
   @@index([userId])
   @@map("muelle_feedback_supports")
+}
+
+/// Apoyo al personal: meta del trimestre y reconocimientos, definidos por RH. Una sola fila ("default").
+model MuelleSupportSettings {
+  id          String   @id @default("default")
+  /// null = RH todavía no la define.
+  quarterGoal Int?
+  rewards     String?  @db.VarChar(1000)
+  updatedById String?
+  updatedBy   User?    @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+  updatedAt   DateTime @updatedAt
+
+  @@map("muelle_support_settings")
+}
+
+/// Objetivo de una persona o de un área (exactamente uno: CHECK en la base).
+model MuelleSupportGoal {
+  id           String                @id @default(uuid())
+  title        String                @db.VarChar(200)
+  startsOn     DateTime              @db.Date
+  endsOn       DateTime              @db.Date
+  userId       String?
+  user         User?                 @relation("MuelleSupportGoalPerson", fields: [userId], references: [id], onDelete: Cascade)
+  departmentId String?
+  department   Department?           @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  createdById  String
+  createdBy    User                  @relation("MuelleSupportGoalAuthor", fields: [createdById], references: [id])
+  createdAt    DateTime              @default(now())
+  actions      MuelleSupportAction[]
+
+  @@index([userId])
+  @@index([departmentId])
+  @@map("muelle_support_goals")
+}
+
+/// Acción de mejora de una persona. Los puntos se suman solo al aprobarla.
+model MuelleSupportAction {
+  id            String              @id @default(uuid())
+  userId        String
+  user          User                @relation("MuelleSupportActionPerson", fields: [userId], references: [id], onDelete: Cascade)
+  goalId        String?
+  goal          MuelleSupportGoal?  @relation(fields: [goalId], references: [id], onDelete: SetNull)
+  description   String              @db.VarChar(500)
+  points        Int
+  dueOn         DateTime?           @db.Date
+  /// pending | in_review | approved | returned
+  status        String              @default("pending") @db.VarChar(20)
+  evidenceNote  String?             @db.VarChar(1000)
+  evidenceName  String?
+  evidenceKey   String?
+  evidenceMime  String?
+  submittedAt   DateTime?
+  reviewComment String?             @db.VarChar(1000)
+  reviewedById  String?
+  reviewedBy    User?               @relation("MuelleSupportActionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt    DateTime?
+  createdById   String
+  createdBy     User                @relation("MuelleSupportActionAuthor", fields: [createdById], references: [id])
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
+  pointEntry    MuelleSupportPoint?
+
+  @@index([userId, status])
+  @@index([goalId])
+  @@map("muelle_support_actions")
+}
+
+/// Movimiento de puntos: por aprobar una acción (una sola vez) o por corrección de RH (sin acción).
+model MuelleSupportPoint {
+  id           String               @id @default(uuid())
+  userId       String
+  user         User                 @relation("MuelleSupportPointPerson", fields: [userId], references: [id], onDelete: Cascade)
+  actionId     String?              @unique
+  action       MuelleSupportAction? @relation(fields: [actionId], references: [id], onDelete: Cascade)
+  points       Int
+  reason       String               @db.VarChar(500)
+  approvedById String
+  approvedBy   User                 @relation("MuelleSupportPointApprover", fields: [approvedById], references: [id])
+  createdAt    DateTime             @default(now())
+
+  @@index([userId, createdAt])
+  @@map("muelle_support_points")
 }
