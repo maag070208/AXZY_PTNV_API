@@ -49,7 +49,7 @@ export const createMuelleModule = (deps: MuelleModuleDeps) => {
   const suppliers = new MuelleSuppliersService(db);
   const calendar = new MuelleCalendarService(db);
   const surveys = new MuelleSurveysService(db, notifier);
-  const feedback = new MuelleFeedbackService(db, notifier);
+  const feedback = new MuelleFeedbackService(db, roles, notifier);
   const home = new MuelleHomeService(db, calendar, surveys);
   const v3Controller = new MuelleV3Controller({ suppliers, calendar, surveys, feedback, home });
 

@@ -56,7 +56,7 @@ test.describe("Muelle · buzón visible para el personal", () => {
   const whereOf = async (actor: MuelleActor, status?: string) => {
     let where: unknown;
     const db = { muelleFeedback: { findMany: async (args: { where: unknown }) => ((where = args.where), []) } };
-    await new MuelleFeedbackService(db as never).list(actor, status);
+    await new MuelleFeedbackService(db as never, {} as never).list(actor, status);
     return where;
   };
 
@@ -65,21 +65,43 @@ test.describe("Muelle · buzón visible para el personal", () => {
     expect(await whereOf(base, "new")).toEqual({ status: "new", OR: [{ isPublic: true }, { senderId: "u1" }] });
   });
 
-  test("quien revisa ve todos", async () => {
-    expect(await whereOf(as({ isFeedbackReviewer: true }), "all")).toEqual({});
+  test("quien revisa ve lo privado anterior, pero no lo enviado a RH", async () => {
+    expect(await whereOf(as({ isFeedbackReviewer: true }), "all")).toEqual({
+      OR: [{ isPublic: true }, { senderId: "u1" }, { hrOnly: false }],
+    });
   });
 
-  test("RH responde lo público, pero no ve ni responde lo privado", async () => {
+  test("lo enviado a RH solo lo lee y responde RH", async () => {
+    const onlyHr = { isPublic: false, hrOnly: true };
+    expect(canReplyFeedback(as({ isHr: true }), onlyHr)).toBe(true);
+    const db = { muelleFeedback: { findUnique: async () => ({ ...onlyHr, senderId: "u9" }) } };
+    for (const flag of ["isDirection", "isFeedbackReviewer", "isAdmin"] as const) {
+      const actor = as({ [flag]: true });
+      expect(canReplyFeedback(actor, onlyHr)).toBe(false);
+      expect(JSON.stringify(await whereOf(actor))).not.toContain('"hrOnly":true');
+    }
+    const direction = as({ isDirection: true });
+    const service = new MuelleFeedbackService(db as never, {} as never);
+    await expect(service.review(direction, "f1", { status: "resolved" })).rejects.toMatchObject({ status: 404 });
+    await expect(service.support(direction, "f1", true)).rejects.toMatchObject({ status: 404 });
+  });
+
+  test("si no hay nadie de RH, no se acepta el mensaje privado", async () => {
+    const service = new MuelleFeedbackService({} as never, { hrUserIds: async () => [] } as never);
+    await expect(service.create(base, { kind: "complaint", message: "x" }, "hr")).rejects.toMatchObject({ status: 409 });
+  });
+
+  test("RH responde lo público, pero no ve ni responde lo privado anterior", async () => {
     const hr = as({ isHr: true });
-    expect(await whereOf(hr)).toEqual({ OR: [{ isPublic: true }, { senderId: "u1" }] });
-    expect(canReplyFeedback(hr, { isPublic: true })).toBe(true);
-    expect(canReplyFeedback(hr, { isPublic: false })).toBe(false);
-    const db = { muelleFeedback: { findUnique: async () => ({ isPublic: false, senderId: "u9" }) } };
-    await expect(new MuelleFeedbackService(db as never).review(hr, "f1", { status: "resolved" })).rejects.toMatchObject({ status: 404 });
+    expect(await whereOf(hr)).toEqual({ OR: [{ isPublic: true }, { senderId: "u1" }, { hrOnly: true }] });
+    expect(canReplyFeedback(hr, { isPublic: true, hrOnly: false })).toBe(true);
+    expect(canReplyFeedback(hr, { isPublic: false, hrOnly: false })).toBe(false);
+    const db = { muelleFeedback: { findUnique: async () => ({ isPublic: false, hrOnly: false, senderId: "u9" }) } };
+    await expect(new MuelleFeedbackService(db as never, {} as never).review(hr, "f1", { status: "resolved" })).rejects.toMatchObject({ status: 404 });
   });
 
   test("leer no da permiso de responder", async () => {
-    await expect(new MuelleFeedbackService({} as never).review(base, "f1", { status: "resolved" })).rejects.toMatchObject({ status: 403 });
+    await expect(new MuelleFeedbackService({} as never, {} as never).review(base, "f1", { status: "resolved" })).rejects.toMatchObject({ status: 403 });
   });
 });
 

@@ -13,6 +13,7 @@ export const es = {
     MUELLE_EVENT_NOT_FOUND: "Evento no encontrado",
     MUELLE_DATE_INVALID: "Fecha u hora inválida",
     MUELLE_DATE_RANGE_INVALID: "La fecha de fin es anterior al inicio",
+    MUELLE_HR_MISSING: "No hay nadie de Recursos Humanos activo que pueda leer el mensaje. Avisa a Sistemas",
     MUELLE_FEEDBACK_NOT_FOUND: "Mensaje del buzón no encontrado",
     MUELLE_SURVEY_NOT_FOUND: "Encuesta no encontrada",
     MUELLE_SURVEY_OPTIONS_REQUIRED: "Una pregunta de opción necesita al menos dos opciones",

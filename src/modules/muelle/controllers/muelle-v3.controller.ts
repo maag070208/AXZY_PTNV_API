@@ -110,6 +110,11 @@ export class MuelleV3Controller {
     res.status(201).json(await this.services.feedback.create(actorOf(res), input));
   };
 
+  createHrFeedback = async (req: Request, res: Response) => {
+    const input = MuelleFeedbackCreateDto.parse(req.body);
+    res.status(201).json(await this.services.feedback.create(actorOf(res), input, "hr"));
+  };
+
   listFeedback = async (req: Request, res: Response) => {
     const status = typeof req.query.status === "string" ? req.query.status : undefined;
     res.json(await this.services.feedback.list(actorOf(res), status));

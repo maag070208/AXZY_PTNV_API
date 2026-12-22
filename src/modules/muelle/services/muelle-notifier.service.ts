@@ -125,12 +125,13 @@ export class MuelleNotifier {
   }
 
   /** v3: mensaje nuevo en el buzón. Nunca incluye quién lo envió (anónimo real). */
-  async notifyFeedback(folio: string): Promise<void> {
+  async notifyFeedback(folio: string, hrOnly: boolean): Promise<void> {
     try {
       const recipients = [
-        ...(await this.roles.peopleWith("isFeedbackReviewer")),
-        ...(await this.roles.peopleWith("isDirection")),
         ...(await this.roles.hrUserIds()),
+        // Lo enviado solo a RH no le avisa a nadie más.
+        ...(hrOnly ? [] : await this.roles.peopleWith("isFeedbackReviewer")),
+        ...(hrOnly ? [] : await this.roles.peopleWith("isDirection")),
       ];
       if (recipients.length === 0) return;
       const lng = await systemLanguage();

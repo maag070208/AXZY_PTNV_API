@@ -3,6 +3,7 @@ import { HttpError } from "@core/middlewares/error.middleware";
 import type { MuelleFeedbackCreateInput, MuelleFeedbackReviewDto } from "../models/dto/muelle-v3.dto";
 import type { MuelleActor } from "../models/entity/muelle.entity";
 import { withSerializable } from "./muelle.utils";
+import type { MuelleRolesService } from "./muelle-roles.service";
 import type { MuelleNotifier } from "./muelle-notifier.service";
 import type { z } from "zod";
 
@@ -21,6 +22,9 @@ export interface MuelleFeedbackRow {
   status: string;
   /** `false` = se envió cuando el buzón era privado: solo lo ve quien revisa (y quien lo mandó). */
   isPublic: boolean;
+  /** Solo lo lee Recursos Humanos (y quien lo mandó con su nombre). */
+  hrOnly: boolean;
+  canReply: boolean;
   reply: string | null;
   reviewedByName: string | null;
   createdAt: Date;
@@ -32,9 +36,9 @@ export interface MuelleFeedbackRow {
 /** Quién ve también lo privado (lo enviado antes del tablero): Dirección y el rol Buzón. El admin no, salvo que lo tenga. */
 export const canReviewFeedback = (actor: MuelleActor): boolean => actor.isDirection || actor.isFeedbackReviewer;
 
-/** Quién responde y cambia el estado: los anteriores en todo, y Recursos Humanos solo en lo público. */
-export const canReplyFeedback = (actor: MuelleActor, feedback: { isPublic: boolean }): boolean =>
-  canReviewFeedback(actor) || (actor.isHr && feedback.isPublic);
+/** Quién responde y cambia el estado: lo enviado a RH, solo RH; lo público, también Dirección y Buzón; lo privado anterior, solo ellos. */
+export const canReplyFeedback = (actor: MuelleActor, feedback: { isPublic: boolean; hrOnly: boolean }): boolean =>
+  feedback.hrOnly ? actor.isHr : canReviewFeedback(actor) || (actor.isHr && feedback.isPublic);
 
 const feedbackSelect = (userId: string) => ({
   id: true,
@@ -45,6 +49,7 @@ const feedbackSelect = (userId: string) => ({
   anonymous: true,
   status: true,
   isPublic: true,
+  hrOnly: true,
   reply: true,
   createdAt: true,
   department: { select: { name: true } },
@@ -63,6 +68,7 @@ type FeedbackRecord = {
   anonymous: boolean;
   status: string;
   isPublic: boolean;
+  hrOnly: boolean;
   reply: string | null;
   createdAt: Date;
   department: { name: string } | null;
@@ -72,7 +78,7 @@ type FeedbackRecord = {
   _count: { supports: number };
 };
 
-const toRow = (row: FeedbackRecord): MuelleFeedbackRow => ({
+const toRow = (actor: MuelleActor, row: FeedbackRecord): MuelleFeedbackRow => ({
   id: row.id,
   folio: row.folio,
   kind: row.kind,
@@ -83,6 +89,8 @@ const toRow = (row: FeedbackRecord): MuelleFeedbackRow => ({
   senderName: row.anonymous ? null : (row.sender?.name ?? null),
   status: row.status,
   isPublic: row.isPublic,
+  hrOnly: row.hrOnly,
+  canReply: canReplyFeedback(actor, row),
   reply: row.reply,
   reviewedByName: row.reviewedBy?.name ?? null,
   createdAt: row.createdAt,
@@ -93,11 +101,22 @@ const toRow = (row: FeedbackRecord): MuelleFeedbackRow => ({
 export class MuelleFeedbackService {
   constructor(
     private readonly db: PrismaClient,
+    private readonly roles: MuelleRolesService,
     private readonly notifier?: MuelleNotifier
   ) {}
 
-  /** Cualquiera escribe. Lo ve todo el personal; si es anónimo, `senderId` queda vacío y nadie sabe quién fue. */
-  async create(actor: MuelleActor, input: MuelleFeedbackCreateInput): Promise<MuelleFeedbackRow> {
+  /**
+   * Cualquiera escribe: para todo el personal o solo para Recursos Humanos.
+   * Si es anónimo, `senderId` queda vacío y nadie sabe quién fue.
+   */
+  async create(
+    actor: MuelleActor,
+    input: MuelleFeedbackCreateInput,
+    audience: "staff" | "hr" = "staff"
+  ): Promise<MuelleFeedbackRow> {
+    const hrOnly = audience === "hr";
+    // Sin nadie en RH el mensaje se quedaría sin leer: mejor avisar.
+    if (hrOnly && (await this.roles.hrUserIds()).length === 0) throw new HttpError(409, "MUELLE_HR_MISSING");
     if (input.departmentId) {
       const exists = await this.db.department.findUnique({ where: { id: input.departmentId }, select: { id: true } });
       if (!exists) throw new HttpError(400, "MUELLE_DEPARTMENT_REQUIRED");
@@ -114,32 +133,38 @@ export class MuelleFeedbackService {
           anonymous,
           senderId: anonymous ? null : actor.id,
           status: "new",
-          isPublic: true,
+          isPublic: !hrOnly,
+          hrOnly,
         },
         select: feedbackSelect(actor.id),
       });
     });
-    await this.notifier?.notifyFeedback(created.folio);
-    return toRow(created);
+    await this.notifier?.notifyFeedback(created.folio, hrOnly);
+    return toRow(actor, created);
   }
 
-  /** Tablero: todo el personal lee los públicos; lo privado anterior solo quien revisa y quien lo envió. */
+  /** Tablero: todo el personal lee los públicos; lo enviado a RH, solo RH; lo privado anterior, quien revisa. Cada quien ve lo suyo. */
   async list(actor: MuelleActor, status?: string): Promise<MuelleFeedbackRow[]> {
     const rows = await this.db.muelleFeedback.findMany({
       where: {
         ...(status && status !== "all" ? { status } : {}),
-        ...(canReviewFeedback(actor) ? {} : { OR: [{ isPublic: true }, { senderId: actor.id }] }),
+        OR: [
+          { isPublic: true },
+          { senderId: actor.id },
+          ...(canReviewFeedback(actor) ? [{ hrOnly: false }] : []),
+          ...(actor.isHr ? [{ hrOnly: true }] : []),
+        ],
       },
       select: feedbackSelect(actor.id),
       orderBy: { createdAt: "desc" },
       take: 300,
     });
-    return rows.map(toRow);
+    return rows.map((row) => toRow(actor, row));
   }
 
   async review(actor: MuelleActor, id: string, input: ReviewInput): Promise<MuelleFeedbackRow> {
     if (!canReviewFeedback(actor) && !actor.isHr) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
-    const current = await this.db.muelleFeedback.findUnique({ where: { id }, select: { isPublic: true, senderId: true } });
+    const current = await this.db.muelleFeedback.findUnique({ where: { id }, select: { isPublic: true, hrOnly: true, senderId: true } });
     if (!current || !canReplyFeedback(actor, current)) throw new HttpError(404, "MUELLE_FEEDBACK_NOT_FOUND");
     const data: Prisma.MuelleFeedbackUpdateInput = {
       reviewedBy: { connect: { id: actor.id } },
@@ -150,7 +175,7 @@ export class MuelleFeedbackService {
     if (current.senderId && current.senderId !== actor.id) {
       await this.notifier?.notifyFeedbackUpdate(updated.folio, current.senderId);
     }
-    return toRow(updated);
+    return toRow(actor, updated);
   }
 
   /** Marca o quita "A mí también me pasa" en un mensaje público. */
@@ -164,7 +189,7 @@ export class MuelleFeedbackService {
       await this.db.muelleFeedbackSupport.deleteMany({ where: key });
     }
     const row = await this.db.muelleFeedback.findUniqueOrThrow({ where: { id }, select: feedbackSelect(actor.id) });
-    return toRow(row);
+    return toRow(actor, row);
   }
 
   /** Folio `BZ-0001`, consecutivo. */

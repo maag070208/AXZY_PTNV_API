@@ -15,6 +15,7 @@ export const en: Messages = {
     MUELLE_EVENT_NOT_FOUND: "Event not found",
     MUELLE_DATE_INVALID: "Invalid date or time",
     MUELLE_DATE_RANGE_INVALID: "The end date is before the start",
+    MUELLE_HR_MISSING: "There is no active Human Resources user to read the message. Tell IT",
     MUELLE_FEEDBACK_NOT_FOUND: "Feedback message not found",
     MUELLE_SURVEY_NOT_FOUND: "Survey not found",
     MUELLE_SURVEY_OPTIONS_REQUIRED: "A choice question needs at least two options",

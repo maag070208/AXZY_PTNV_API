@@ -26,6 +26,8 @@ export const createMuelleV3Router = (controller: MuelleV3Controller): Router => 
   router.post("/surveys/:id/close", asyncHandler(controller.closeSurvey));
 
   router.post("/feedback", asyncHandler(controller.createFeedback));
+  // Ruta aparte: si la web es más nueva que la API, falla en vez de publicarse por error.
+  router.post("/feedback/hr", asyncHandler(controller.createHrFeedback));
   router.get("/feedback", asyncHandler(controller.listFeedback));
   router.patch("/feedback/:id", asyncHandler(controller.reviewFeedback));
   router.put("/feedback/:id/support", asyncHandler(controller.supportFeedback));

@@ -3820,6 +3820,8 @@ model MuelleFeedback {
   status       String      @db.VarChar(20)
   /// Visible para todo el personal. Los enviados antes del tablero público se quedan privados.
   isPublic     Boolean     @default(false)
+  /// Enviado solo a Recursos Humanos: ni Dirección, ni el rol Buzón, ni el admin lo leen.
+  hrOnly       Boolean     @default(false)
   reply        String?     @db.VarChar(2000)
   reviewedById String?
   reviewedBy   User?       @relation("MuelleFeedbackReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
