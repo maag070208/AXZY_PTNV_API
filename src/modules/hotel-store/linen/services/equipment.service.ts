@@ -302,7 +302,7 @@ export class HotelEquipmentService {
   private async openRepairTicket(loanId: string, info: { tag: string; product: string; room: string }, notes: string | null, actorId: string): Promise<string | null> {
     if (!this.tickets) return null;
     try {
-      const category = await this.db.ticketCategory.findFirst({ where: { name: { equals: "Mantenimiento", mode: "insensitive" }, active: true }, select: { id: true } });
+      const category = await this.db.ticketCategory.findFirst({ where: { name: { equals: "Teléfono, equipo nuevo u otro" }, active: true }, select: { id: true } });
       const ticket = await this.tickets.createTicket({
         title: `Equipo dañado ${info.tag} (${info.product})`,
         description: `El equipo ${info.tag} regresó dañado de la habitación ${info.room}.${notes ? ` ${notes}` : ""}`,

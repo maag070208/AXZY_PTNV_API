@@ -3463,6 +3463,8 @@ model MuelleManual {
   description  String?     @db.VarChar(400)
   /// Manual | Procedimiento | Política | Guía | Formato
   kind         String
+  /// Tema para agruparlo en la biblioteca (ver MUELLE_TOPICS).
+  topic        String      @default("other") @db.VarChar(30)
   /// Visible para todo el personal (publico en el manual técnico).
   isPublic     Boolean     @default(false)
   departmentId String?

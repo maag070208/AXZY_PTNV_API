@@ -37,17 +37,26 @@ const GENDERS = ["Masculino", "Femenino", "Otro", "Prefiere no decir"];
 
 const BLOOD_TYPES = ["O+", "O-", "A+", "A-", "B+", "B-", "AB+", "AB-"];
 
-// Categorías de ticket (antes enum TicketCategory). El nombre coincide con el
-// que inserta la migración `ticket_category_catalog`.
-const TICKET_CATEGORIES = ["Mantenimiento", "Equipo", "Sistema", "Otro"];
+// Los ocho grupos de ticket. El nombre coincide con el que inserta la migración
+// `ticket_groups_manual_topics` (que también trae sus fallas).
+const TICKET_CATEGORIES = [
+  "Internet y WiFi",
+  "Computadora",
+  "Impresora y tóner",
+  "Sistemas del hotel",
+  "Chapas y llaves",
+  "Terminal bancaria",
+  "TV, audio y video",
+  "Teléfono, equipo nuevo u otro",
+];
 
 // Mapea el valor del enum viejo (en los fixtures) al nombre del catálogo.
 // Llaves: valores de la columna `category` del respaldo viejo (datos).
 const CATEGORY_ENUM_TO_NAME: Record<string, string> = {
-  "MANTENIMIENTO": "Mantenimiento",
-  "EQUIPO": "Equipo",
-  "SISTEMA": "Sistema",
-  "OTRO": "Otro",
+  "MANTENIMIENTO": "Teléfono, equipo nuevo u otro",
+  "EQUIPO": "Computadora",
+  "SISTEMA": "Sistemas del hotel",
+  "OTRO": "Teléfono, equipo nuevo u otro",
 };
 
 const DOCUMENT_TYPES = [

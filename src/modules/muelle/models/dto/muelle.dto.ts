@@ -15,6 +15,20 @@ export const MUELLE_STATUSES = [
   "cancelled",
 ] as const;
 
+/** Temas de la biblioteca de manuales, en el orden en que se muestran. */
+export const MUELLE_TOPICS = [
+  "internet",
+  "computers",
+  "printers",
+  "systems",
+  "locks",
+  "devices",
+  "hr",
+  "operations",
+  "other",
+] as const;
+
+export type MuelleTopic = (typeof MUELLE_TOPICS)[number];
 export type MuelleKind = (typeof MUELLE_KINDS)[number];
 export type MuellePriority = (typeof MUELLE_PRIORITIES)[number];
 export type MuelleExpenseType = (typeof MUELLE_EXPENSE_TYPES)[number];
@@ -77,6 +91,7 @@ export const MuelleManualCreateDto = z.object({
   title: z.string().trim().min(1).max(160),
   description: z.string().trim().max(400).nullish(),
   kind: MuelleKindSchema,
+  topic: z.enum(MUELLE_TOPICS).optional(),
   departmentId: z.string().nullish(),
   isPublic: z.boolean().optional(),
   file: Base64FileSchema,
@@ -88,6 +103,7 @@ export const MuelleManualUpdateDto = z
     title: z.string().trim().min(1).max(160).optional(),
     description: z.string().trim().max(400).nullish(),
     kind: MuelleKindSchema.optional(),
+    topic: z.enum(MUELLE_TOPICS).optional(),
     isPublic: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, { message: "EMPTY_UPDATE" });

@@ -1,4 +1,4 @@
-import type { MuelleKind, MuellePriority, MuelleStatus } from "../dto/muelle.dto";
+import type { MuelleKind, MuellePriority, MuelleStatus, MuelleTopic } from "../dto/muelle.dto";
 
 /** Persona de Muelle: `User` del sistema + sus banderas de Muelle. */
 export interface MuelleActor {
@@ -109,6 +109,7 @@ export interface MuelleManualRow {
   title: string;
   description: string | null;
   kind: MuelleKind;
+  topic: MuelleTopic;
   isPublic: boolean;
   departmentId: string | null;
   departmentName: string | null;

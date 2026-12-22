@@ -11,6 +11,7 @@ const select = {
   title: true,
   description: true,
   kind: true,
+  topic: true,
   isPublic: true,
   departmentId: true,
   fileName: true,
@@ -29,6 +30,7 @@ type ManualRecord = {
   title: string;
   description: string | null;
   kind: string;
+  topic: string;
   isPublic: boolean;
   departmentId: string | null;
   fileName: string;
@@ -109,6 +111,7 @@ export class MuelleManualsService {
           title: input.title,
           description: input.description || null,
           kind: input.kind,
+          topic: input.topic ?? "other",
           isPublic: input.isPublic ?? false,
           departmentId,
           fileName: input.file.fileName,
@@ -171,6 +174,7 @@ export class MuelleManualsService {
         title: input.title,
         description: input.description === undefined ? undefined : input.description || null,
         kind: input.kind,
+        topic: input.topic,
         isPublic: input.isPublic,
       },
       select,
@@ -193,6 +197,7 @@ export class MuelleManualsService {
       title: row.title,
       description: row.description,
       kind: row.kind as MuelleManualRow["kind"],
+      topic: row.topic as MuelleManualRow["topic"],
       isPublic: row.isPublic,
       departmentId: row.departmentId,
       departmentName: row.department?.name ?? null,
