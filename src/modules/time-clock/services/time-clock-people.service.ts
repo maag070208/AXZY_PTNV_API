@@ -8,7 +8,8 @@ import type { UserCreateInput } from "@modules/users/models/dto/user.dto";
 import { DEFAULT_ROLE_KEY } from "@core/permissions";
 import { proposeUsername, provisionalPassword } from "@modules/users/services/employee-sync-rules";
 import { buildSystemUserIndex, classifySystemStatus, type SystemPersonRef } from "./time-clock-system-match";
-import { IsapiAuthError, IsapiClient } from "./isapi.client";
+import type { ClockSyncResults } from "./clock-auto-enroll";
+import { IsapiAuthError, IsapiClient, IsapiConnectionError } from "./isapi.client";
 import type { TimeClockCredentials } from "./time-clock.service";
 
 const MAX_PEOPLE = 1000;
@@ -75,6 +76,8 @@ export class TimeClockPeopleService {
     private readonly createUser?: UserCreator
   ) {}
 
+  /** Alta o baja en curso por persona (ver `syncClocks`). */
+  private readonly clockSyncs = new Map<string, Promise<unknown>>();
   private readonly pendingCaptures = new Map<string, PendingCapture>();
   private readonly biometricsCache = new Map<string, { at: number; byEmployee: Record<string, PersonBiometrics> }>();
 
@@ -102,12 +105,17 @@ export class TimeClockPeopleService {
     }
   }
 
-  private async readAll(client: IsapiClient) {
+  private async readPeople(client: IsapiClient) {
     const people: Array<{ employeeNumber: string; name: string }> = [];
     for await (const page of client.users()) {
       people.push(...page.people);
       if (people.length >= MAX_PEOPLE) break;
     }
+    return people;
+  }
+
+  private async readAll(client: IsapiClient) {
+    const people = await this.readPeople(client);
     const cards: Array<{ cardNo: string; employeeNumber: string; cardType: string | null }> = [];
     for await (const page of client.cards()) {
       cards.push(...page.cards);
@@ -199,7 +207,7 @@ export class TimeClockPeopleService {
         const countsAttendance = clock.countsAttendance;
         try {
           const { client } = await this.clockFor(clock.serialNumber, false, STATUS_READ_TIMEOUT_MS);
-          const { people } = await this.readAll(client);
+          const people = await this.readPeople(client);
           const present = !!user.employeeNumber && people.some((p) => p.employeeNumber === user.employeeNumber);
           return { serial: clock.serialNumber, name: clock.name, connection: "ONLINE" as const, state: present ? ("DADA_DE_ALTA" as const) : ("SIN_ALTA" as const), canAlta, countsAttendance };
         } catch {
@@ -222,33 +230,26 @@ export class TimeClockPeopleService {
 
   /**
    * Alta automática al crear a la persona en Personal: la da de alta en cada
-   * reloj que acepta escritura desde la web (hoy, solo el de prueba) y donde
-   * todavía no está. Un reloj que falla no detiene a los demás.
+   * reloj que acepta escritura desde la web y donde todavía no está. Solo en los
+   * relojes que cuentan para entradas/salidas.
    */
   async employeeClockAltaAll(userId: string, actorId: string) {
-    const status = await this.employeeClockStatus(userId);
-    const results: Array<{ serial: string; name: string; ok: boolean; code?: string }> = [];
-    for (const clock of status.clocks) {
-      // Solo los relojes que cuentan para entradas/salidas reciben el alta automática.
-      // Si ya tiene a la persona, no hay nada que hacer.
-      if (!clock.countsAttendance || clock.state === "DADA_DE_ALTA") continue;
-      const name = clock.name ?? clock.serial;
-      let result: { ok: boolean; code?: string };
-      if (clock.connection !== "ONLINE") {
-        result = { ok: false, code: "TIME_CLOCK_NO_RESPONSE" };
-      } else if (!clock.canAlta) {
-        // Relojes de solo lectura: el alta queda pendiente ahí (no se escribe).
-        result = { ok: false, code: "TIME_CLOCK_READ_ONLY" };
-      } else {
-        try {
-          await this.employeeClockAlta(userId, clock.serial, actorId);
-          result = { ok: true };
-        } catch (e) {
-          result = { ok: false, code: e instanceof HttpError ? e.code : "UNKNOWN" };
-        }
-      }
-      results.push({ serial: clock.serial, name, ...result });
-      await this.log("TIME_CLOCK_ALTA_FROM_HR", clock.serial, actorId, { employeeNumber: status.employeeNumber, ...result });
+    const { results } = await this.syncClocks(userId, async (clock, user) => {
+      if (!clock.countsAttendance) return null;
+      if (!user.employeeNumber) return "EMPLOYEE_NUMBER_REQUIRED";
+      const employeeNumber = user.employeeNumber;
+      const people = await this.readPeople(clock.reader);
+      if (people.some((p) => p.employeeNumber === employeeNumber)) return null;
+      // Relojes de solo lectura: el alta queda pendiente ahí (no se escribe).
+      if (!clock.canWrite) return "TIME_CLOCK_READ_ONLY";
+      const { client } = await this.clockFor(clock.serial, true);
+      await client.userAdd({ employeeNumber, name: user.name, gender: "unknown" });
+      await this.log("TIME_CLOCK_PERSON_CREATED", clock.serial, actorId, { employeeNumber, name: user.name });
+      await this.ensureLink(userId, employeeNumber, actorId);
+      return "OK";
+    });
+    for (const { serial, ok, code } of results) {
+      await this.log("TIME_CLOCK_ALTA_FROM_HR", serial, actorId, { userId, ok, ...(code && { code }) });
     }
     return { results };
   }
@@ -566,29 +567,66 @@ export class TimeClockPeopleService {
   }
 
   /**
-   * Baja de la persona en cada reloj donde está dada de alta. Mismo candado que el resto
-   * de escrituras: en un reloj de solo lectura no se borra nada y se informa como pendiente.
-   * Un reloj que falla no detiene a los demás.
+   * Baja de la persona en cada reloj donde está dada de alta. En un reloj de solo
+   * lectura no se borra nada y se informa como pendiente; uno que no responde
+   * también se informa, porque la persona puede seguir registrada ahí.
    */
   async employeeClockBajaAll(userId: string, actorId: string) {
-    const status = await this.employeeClockStatus(userId);
-    const number = status.employeeNumber;
-    const results: Array<{ serial: string; name: string; ok: boolean; code?: string }> = [];
-    for (const clock of status.clocks) {
-      if (clock.state !== "DADA_DE_ALTA" || !number) continue;
-      const name = clock.name ?? clock.serial;
-      if (!clock.canAlta) {
-        results.push({ serial: clock.serial, name, ok: false, code: "TIME_CLOCK_READ_ONLY" });
-        continue;
-      }
-      try {
-        await this.remove(clock.serial, number, actorId);
-        results.push({ serial: clock.serial, name, ok: true });
-      } catch (e) {
-        results.push({ serial: clock.serial, name, ok: false, code: e instanceof HttpError ? e.code : "UNKNOWN" });
-      }
+    return this.syncClocks(userId, async (clock, user) => {
+      if (!user.employeeNumber) return null;
+      const employeeNumber = user.employeeNumber;
+      const { people, cards } = await this.readAll(clock.reader);
+      const person = people.find((p) => p.employeeNumber === employeeNumber);
+      if (!person) return null;
+      if (!clock.canWrite) return "TIME_CLOCK_READ_ONLY";
+      const { client } = await this.clockFor(clock.serial, true);
+      await this.deletePerson(client, clock.serial, person, cards, actorId);
+      return "OK";
+    });
+  }
+
+  /**
+   * Corre `step` en todos los relojes a la vez y reúne qué pasó en cada uno
+   * (`null` = ahí no había nada que hacer). Uno que falla no detiene a los demás.
+   * Los cambios de una misma persona van en fila: reactivarla mientras su baja
+   * sigue en curso no debe terminar con la persona borrada del reloj.
+   */
+  private async syncClocks(
+    userId: string,
+    step: (
+      clock: { serial: string; countsAttendance: boolean; canWrite: boolean; reader: IsapiClient },
+      user: { name: string; employeeNumber: string | null }
+    ) => Promise<"OK" | string | null>
+  ): Promise<ClockSyncResults> {
+    const run = async (): Promise<ClockSyncResults> => {
+      const user = await this.userFor(userId);
+      const clocks = await this.db.timeClock.findMany({ where: { url: { not: null } }, orderBy: { name: "asc" } });
+      const results = await Promise.all(
+        clocks.map(async (clock) => {
+          const serial = clock.serialNumber;
+          let code: string | null;
+          try {
+            const { client: reader } = await this.clockFor(serial, false, STATUS_READ_TIMEOUT_MS);
+            code = await step({ serial, countsAttendance: clock.countsAttendance, canWrite: this.canWriteClock(clock), reader }, user);
+          } catch (e) {
+            if (e instanceof HttpError && e.code) code = e.code;
+            else code = e instanceof IsapiConnectionError ? "TIME_CLOCK_NO_RESPONSE" : "UNKNOWN";
+          }
+          if (code === null) return [];
+          return [{ serial, name: clock.name ?? serial, ok: code === "OK", ...(code !== "OK" && { code }) }];
+        })
+      );
+      return { results: results.flat() };
+    };
+
+    const previous = this.clockSyncs.get(userId) ?? Promise.resolve();
+    const current = previous.then(run, run);
+    this.clockSyncs.set(userId, current);
+    try {
+      return await current;
+    } finally {
+      if (this.clockSyncs.get(userId) === current) this.clockSyncs.delete(userId);
     }
-    return { results };
   }
 
   /**
@@ -753,12 +791,22 @@ export class TimeClockPeopleService {
     const { people, cards } = await this.readAll(client);
     const person = people.find((p) => p.employeeNumber === employeeNumber);
     if (!person) throw new HttpError(404, "TIME_CLOCK_PERSON_NOT_FOUND", { employeeNumber });
+    await this.deletePerson(client, serial, person, cards, actorId);
+    return { employeeNumber };
+  }
+
+  private async deletePerson(
+    client: IsapiClient,
+    serial: string,
+    { employeeNumber, name }: { employeeNumber: string; name: string },
+    cards: Array<{ cardNo: string; employeeNumber: string }>,
+    actorId: string
+  ): Promise<void> {
     for (const card of cards.filter((c) => c.employeeNumber === employeeNumber)) {
       await client.cardDelete(card.cardNo);
     }
     await client.userDelete(employeeNumber);
-    await this.log("TIME_CLOCK_PERSON_DELETED", serial, actorId, { employeeNumber, name: person.name });
-    return { employeeNumber };
+    await this.log("TIME_CLOCK_PERSON_DELETED", serial, actorId, { employeeNumber, name });
   }
 
   async addCard(serial: string, employeeNumber: string, cardNo: string, actorId: string) {

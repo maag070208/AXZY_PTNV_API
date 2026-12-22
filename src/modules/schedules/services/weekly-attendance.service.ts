@@ -72,6 +72,35 @@ const emptyTotals = (): WeeklyAttendanceTotals => ({
   workedDays: 0,
 });
 
+/** Personas que coinciden por nombre, número de empleado o número del reloj. */
+const matching = (rows: WeeklyAttendanceRow[], search?: string): WeeklyAttendanceRow[] => {
+  const q = search?.trim().toLowerCase();
+  if (!q) return rows;
+  return rows.filter((r) =>
+    [r.name, r.employeeNumber, ...r.clockNumbers].some((v) => (v ?? "").toLowerCase().includes(q))
+  );
+};
+
+const summaryOf = (rows: WeeklyAttendanceRow[]): WeeklyAttendanceReport["summary"] => {
+  const summary = { ...emptyTotals(), people: rows.length, unlinked: 0, withoutSchedule: 0 };
+  for (const r of rows) {
+    for (const key of Object.keys(r.totals) as Array<keyof WeeklyAttendanceTotals>) summary[key] += r.totals[key];
+    if (!r.linked) summary.unlinked += 1;
+    if (r.withoutSchedule) summary.withoutSchedule += 1;
+  }
+  return summary;
+};
+
+/** Deja de la semana completa solo el departamento o la búsqueda que se está viendo. */
+export const filterWeeklyReport = (
+  report: WeeklyAttendanceReport,
+  { departmentId, q }: Pick<WeeklyAttendanceParams, "departmentId" | "q">
+): WeeklyAttendanceReport => {
+  const inDepartment = departmentId ? report.rows.filter((r) => r.departmentId === departmentId) : report.rows;
+  const rows = matching(inDepartment, q);
+  return { range: report.range, rows, summary: summaryOf(rows) };
+};
+
 /**
  * Reporte semanal de asistencia (el control que RH llevaba en Excel): por
  * persona de un departamento, los 7 días con entrada, salida, horas trabajadas,
@@ -262,24 +291,11 @@ export class WeeklyAttendanceService {
       };
     });
 
-    const q = params.q?.trim().toLowerCase();
-    const visible = q
-      ? rows.filter((r) =>
-          [r.name, r.employeeNumber, ...r.clockNumbers].some((v) => (v ?? "").toLowerCase().includes(q))
-        )
-      : rows;
-
-    const summary = { ...emptyTotals(), people: visible.length, unlinked: 0, withoutSchedule: 0 };
-    for (const r of visible) {
-      for (const key of Object.keys(r.totals) as Array<keyof WeeklyAttendanceTotals>) summary[key] += r.totals[key];
-      if (!r.linked) summary.unlinked += 1;
-      if (r.withoutSchedule) summary.withoutSchedule += 1;
-    }
-
+    const visible = matching(rows, params.q);
     return {
       range: { start: range.start.toISOString(), end: range.end.toISOString(), timezone, days },
       rows: visible,
-      summary,
+      summary: summaryOf(visible),
     };
   }
 }

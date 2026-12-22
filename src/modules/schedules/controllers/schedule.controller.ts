@@ -1,7 +1,7 @@
 import { Request, Response } from "express";
 import { parseTableParams, paginatedTable } from "@core/utils/table";
 import { ScheduleService } from "../services/schedule.service";
-import type { WeeklyAttendanceService } from "../services/weekly-attendance.service";
+import type { WeeklyAttendanceReader } from "../services/weekly-attendance-reports";
 import { buildPayrollWorkbook } from "../services/payroll-excel";
 import { buildPrePayroll } from "../services/pre-payroll";
 import type { PeopleAttendanceService } from "../services/people-attendance.service";
@@ -31,7 +31,7 @@ import {
 export class ScheduleController {
   constructor(
     private readonly service: ScheduleService,
-    private readonly weeklyAttendance: WeeklyAttendanceService,
+    private readonly weeklyAttendance: WeeklyAttendanceReader,
     private readonly peopleAttendance: PeopleAttendanceService,
     private readonly payrollReview: PayrollReviewService,
     private readonly roster: ScheduleRosterService,

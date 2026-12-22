@@ -13,6 +13,9 @@ import type {
   TimeClockUserCount,
 } from "../models/entity/time-clock.entity";
 
+/** El reloj no contestó (apagado, sin red o demasiado lento). */
+export class IsapiConnectionError extends Error {}
+
 /** El reloj rechazó usuario/contraseña. */
 export class IsapiAuthError extends Error {
   constructor() {
@@ -621,7 +624,7 @@ export class IsapiClient {
       const failure = (err: Error): void => {
         const code = (err as NodeJS.ErrnoException).code;
         const item = code && !err.message.includes(code) ? `${err.message} [${code}]` : err.message;
-        reject(new Error(`Could not connect to the time clock (${this.baseUrl}): ${item}`));
+        reject(new IsapiConnectionError(`Could not connect to the time clock (${this.baseUrl}): ${item}`));
       };
       const onResponse = (res: IncomingMessage): void => {
         const chunks: Buffer[] = [];

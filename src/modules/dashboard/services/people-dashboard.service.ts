@@ -3,7 +3,7 @@ import { prismaClient } from "@core/config/database";
 import { localDateKey, resolveTimezoneWithConfig } from "@core/utils/timezone";
 import { personnelWhere, scopeOf, type UserPermissions } from "@core/permissions";
 import type { EmployeeRecordsService } from "@modules/hr";
-import type { WeeklyAttendanceService } from "@modules/schedules/services/weekly-attendance.service";
+import type { WeeklyAttendanceReader } from "@modules/schedules/services/weekly-attendance-reports";
 
 type SysConfigReader = (key: string) => Promise<string | null>;
 
@@ -48,7 +48,7 @@ const monthDay = (d: Date) => d.toISOString().slice(5, 10);
 export class PeopleDashboardService {
   constructor(
     private readonly records: EmployeeRecordsService,
-    private readonly weeklyAttendance: WeeklyAttendanceService,
+    private readonly weeklyAttendance: WeeklyAttendanceReader,
     private readonly db: PrismaClient = prismaClient,
     private readonly sysConfig?: SysConfigReader
   ) {}

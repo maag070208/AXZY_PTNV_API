@@ -1,6 +1,6 @@
 import { prismaClient } from "@core/config/database";
 import type { EmployeeRecordsService } from "@modules/hr";
-import type { WeeklyAttendanceService } from "@modules/schedules/services/weekly-attendance.service";
+import type { WeeklyAttendanceReader } from "@modules/schedules/services/weekly-attendance-reports";
 import { DashboardService } from "./services/dashboard.service";
 import { PeopleDashboardService } from "./services/people-dashboard.service";
 import { WorkDashboardService } from "./services/work-dashboard.service";
@@ -9,7 +9,7 @@ import { createDashboardRouter } from "./routes/dashboard.routes";
 
 export interface DashboardModuleDeps {
   records: EmployeeRecordsService;
-  weeklyAttendance: WeeklyAttendanceService;
+  weeklyAttendance: WeeklyAttendanceReader;
   sysConfig?: (key: string) => Promise<string | null>;
 }
 
