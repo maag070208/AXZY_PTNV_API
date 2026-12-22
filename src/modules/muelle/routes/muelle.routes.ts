@@ -50,6 +50,7 @@ export const createMuelleRouter = (
 
   router.get("/purchase-orders", asyncHandler(controller.listOrders));
   router.post("/purchase-orders", asyncHandler(controller.createOrder));
+  router.get("/purchase-orders/route", asyncHandler(controller.orderRoute));
   router.get("/purchase-orders/:id", asyncHandler(controller.getOrder));
   router.post("/purchase-orders/:id/approve", asyncHandler(controller.approveOrder));
   router.post("/purchase-orders/:id/reject", asyncHandler(controller.rejectOrder));

@@ -19,12 +19,14 @@ export interface MuelleFeedbackRow {
   /** Nombre de quien lo envió; null si es anónimo (nadie lo sabe, ni Sistemas). */
   senderName: string | null;
   status: string;
+  /** `false` = se envió cuando el buzón era privado: solo lo ve quien revisa (y quien lo mandó). */
+  isPublic: boolean;
   reply: string | null;
   reviewedByName: string | null;
   createdAt: Date;
 }
 
-/** Quién revisa el buzón: Dirección y quien tenga el rol Buzón. El admin no, salvo que lo tenga. */
+/** Quién responde y cambia el estado (leer los públicos lo puede todo el personal): Dirección y quien tenga el rol Buzón. El admin no, salvo que lo tenga. */
 export const canReviewFeedback = (actor: MuelleActor): boolean => actor.isDirection || actor.isFeedbackReviewer;
 
 const FEEDBACK_SELECT = {
@@ -35,6 +37,7 @@ const FEEDBACK_SELECT = {
   message: true,
   anonymous: true,
   status: true,
+  isPublic: true,
   reply: true,
   createdAt: true,
   department: { select: { name: true } },
@@ -50,6 +53,7 @@ type FeedbackRecord = {
   message: string;
   anonymous: boolean;
   status: string;
+  isPublic: boolean;
   reply: string | null;
   createdAt: Date;
   department: { name: string } | null;
@@ -67,6 +71,7 @@ const toRow = (row: FeedbackRecord): MuelleFeedbackRow => ({
   anonymous: row.anonymous,
   senderName: row.anonymous ? null : (row.sender?.name ?? null),
   status: row.status,
+  isPublic: row.isPublic,
   reply: row.reply,
   reviewedByName: row.reviewedBy?.name ?? null,
   createdAt: row.createdAt,
@@ -78,7 +83,7 @@ export class MuelleFeedbackService {
     private readonly notifier?: MuelleNotifier
   ) {}
 
-  /** Cualquiera escribe. Si es anónimo, `senderId` queda vacío y no hay forma de responderle. */
+  /** Cualquiera escribe. Lo ve todo el personal; si es anónimo, `senderId` queda vacío y nadie sabe quién fue. */
   async create(actor: MuelleActor, input: MuelleFeedbackCreateInput): Promise<MuelleFeedbackRow> {
     if (input.departmentId) {
       const exists = await this.db.department.findUnique({ where: { id: input.departmentId }, select: { id: true } });
@@ -96,6 +101,7 @@ export class MuelleFeedbackService {
           anonymous,
           senderId: anonymous ? null : actor.id,
           status: "new",
+          isPublic: true,
         },
         select: FEEDBACK_SELECT,
       });
@@ -115,10 +121,13 @@ export class MuelleFeedbackService {
     return rows.map(toRow);
   }
 
+  /** Tablero: todo el personal lee los públicos; lo privado anterior solo quien revisa y quien lo envió. */
   async list(actor: MuelleActor, status?: string): Promise<MuelleFeedbackRow[]> {
-    if (!canReviewFeedback(actor)) throw new HttpError(403, "MUELLE_NOT_ALLOWED");
     const rows = await this.db.muelleFeedback.findMany({
-      where: status && status !== "all" ? { status } : {},
+      where: {
+        ...(status && status !== "all" ? { status } : {}),
+        ...(canReviewFeedback(actor) ? {} : { OR: [{ isPublic: true }, { senderId: actor.id }] }),
+      },
       select: FEEDBACK_SELECT,
       orderBy: { createdAt: "desc" },
       take: 300,

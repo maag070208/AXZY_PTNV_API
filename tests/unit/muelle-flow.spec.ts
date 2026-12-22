@@ -82,8 +82,10 @@ test("cada estado espera la firma de su paso y solo de esa persona", () => {
   expect(signStepFor(purchasing, orderIn("pending_purchasing"))).toBe("purchasing");
   expect(signStepFor(head, orderIn("pending_purchasing"))).toBeNull();
 
-  expect(signStepFor(direction, orderIn("pending_direction"))).toBe("direction");
-  expect(signStepFor(purchasing, orderIn("pending_direction"))).toBeNull();
+  // Dirección ya no firma; lo que quedó en ese paso lo cierra Compras.
+  expect(signStepFor(direction, orderIn("pending_purchasing"))).toBeNull();
+  expect(signStepFor(direction, orderIn("pending_direction"))).toBeNull();
+  expect(signStepFor(purchasing, orderIn("pending_direction"))).toBe("purchasing");
 });
 
 test("no se firma una orden cerrada, autorizada ni rechazada", () => {
@@ -96,7 +98,7 @@ test("no se firma una orden cerrada, autorizada ni rechazada", () => {
 
 test("la cadena de estados no salta pasos y termina en autorizada", () => {
   expect(MUELLE_NEXT_STATUS.pending_head).toBe("pending_purchasing");
-  expect(MUELLE_NEXT_STATUS.pending_purchasing).toBe("pending_direction");
+  expect(MUELLE_NEXT_STATUS.pending_purchasing).toBe("authorized");
   expect(MUELLE_NEXT_STATUS.pending_direction).toBe("authorized");
   expect(MUELLE_NEXT_STATUS.fulfilled).toBeUndefined();
   expect(MUELLE_NEXT_STATUS.rejected).toBeUndefined();

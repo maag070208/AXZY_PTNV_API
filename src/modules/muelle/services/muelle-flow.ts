@@ -7,18 +7,22 @@ export const MUELLE_OPEN_STATUSES: MuelleStatus[] = [
   "pending_direction",
 ];
 
-/** Estado al que pasa la orden con la firma del paso actual. */
+/**
+ * Estado al que pasa la orden con la firma del paso actual. La ruta es de dos
+ * firmas: jefe de área y Gerencia de Compras. `pending_direction` ya no se
+ * asigna; las que quedaron ahí las cierra Compras.
+ */
 export const MUELLE_NEXT_STATUS: Partial<Record<MuelleStatus, MuelleStatus>> = {
   pending_head: "pending_purchasing",
-  pending_purchasing: "pending_direction",
+  pending_purchasing: "authorized",
   pending_direction: "authorized",
 };
 
 /** Paso de firma que corresponde a cada estado. */
-export const MUELLE_STEP_OF_STATUS: Partial<Record<MuelleStatus, "head" | "purchasing" | "direction">> = {
+export const MUELLE_STEP_OF_STATUS: Partial<Record<MuelleStatus, "head" | "purchasing">> = {
   pending_head: "head",
   pending_purchasing: "purchasing",
-  pending_direction: "direction",
+  pending_direction: "purchasing",
 };
 
 export interface MuelleActorFlags {
@@ -73,12 +77,13 @@ export const creationSignatures = (
 export const signStepFor = (
   actor: MuelleActorFlags,
   order: Pick<MuelleOrderRules, "status" | "departmentId">
-): "head" | "purchasing" | "direction" | null => {
+): "head" | "purchasing" | null => {
   if (order.status === "pending_head") {
     return isAreaApprover(actor) && actor.departmentId === order.departmentId ? "head" : null;
   }
-  if (order.status === "pending_purchasing") return actor.isPurchasing ? "purchasing" : null;
-  if (order.status === "pending_direction") return actor.isDirection ? "direction" : null;
+  if (order.status === "pending_purchasing" || order.status === "pending_direction") {
+    return actor.isPurchasing ? "purchasing" : null;
+  }
   return null;
 };
 
@@ -97,7 +102,7 @@ export const totalOf = (items: { quantity: number; unitPrice?: number | null }[]
       100
   ) / 100;
 
-/** v3: Compras cotiza, elige y envía a Dirección solo mientras está en `pending_purchasing`. */
+/** v3: Compras cotiza y elige solo mientras está en `pending_purchasing`. */
 export const canManagePurchaseQuotes = (
   actor: MuelleActorFlags,
   order: Pick<MuelleOrderRules, "status">
@@ -112,7 +117,7 @@ export const canConfirmReceipt = (
   (actor.id === order.requesterId ||
     (isAreaApprover(actor) && actor.departmentId === order.departmentId));
 
-/** Texto de la firma de Compras al enviar a Dirección (v3). */
+/** Texto de la firma de Compras al autorizar (v3). */
 export const bestOptionText = (supplierName: string, totalPrice: number): string =>
   `Mejor opción: ${supplierName} · $${totalPrice.toFixed(2)}`;
 

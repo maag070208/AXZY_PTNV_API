@@ -64,6 +64,20 @@ export const scheduledStartAt = (schedule: WorkdaySchedule | null, dayKey: strin
   return new Date(startOfLocalDay(dayKey, timezone).getTime() + toMinutes(day.startTime) * MS_PER_MINUTE);
 };
 
+/**
+ * Falta de HOY: ya pasó su entrada programada más la tolerancia y no ha checado.
+ * Regla única de Asistencias y Pre nómina, para que cuenten las mismas faltas.
+ */
+export const missedEntryToday = (
+  schedule: WorkdaySchedule | null,
+  dayKey: string,
+  timezone: string,
+  nowMs: number
+): boolean => {
+  const start = scheduledStartAt(schedule, dayKey, timezone);
+  return start !== null && nowMs > start.getTime() + (schedule?.entryToleranceMin ?? 0) * MS_PER_MINUTE;
+};
+
 /** Turno programado del día ("14:00-22:00 / 16:00-20:00"); null en descanso o sin horario. */
 export const shiftOf = (schedule: WorkdaySchedule | null, dayKey: string): string | null => {
   const day = schedule?.days.find((d) => d.weekday === weekdayOf(dayKey));

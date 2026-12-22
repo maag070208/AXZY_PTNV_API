@@ -165,18 +165,37 @@ const addMonths = (date: CalendarDate, months: number): CalendarDate => {
   return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: 1 };
 };
 
+/**
+ * Crear un `Intl.DateTimeFormat` es caro y los reportes lo piden miles de
+ * veces: se guarda uno por zona (las zonas ya vienen validadas, son pocas).
+ */
+const formatterByZone = (locale: string, options: Intl.DateTimeFormatOptions) => {
+  const cache = new Map<string, Intl.DateTimeFormat>();
+  return (tz: string): Intl.DateTimeFormat => {
+    let dtf = cache.get(tz);
+    if (!dtf) {
+      dtf = new Intl.DateTimeFormat(locale, { ...options, timeZone: tz });
+      cache.set(tz, dtf);
+    }
+    return dtf;
+  };
+};
+
+const dateTimeFormatter = formatterByZone("en-US", {
+  hourCycle: "h23",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
+const dateFormatter = formatterByZone("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" });
+
 /** Offset (ms) de la zona `tz` respecto a UTC en el instante dado. */
 const offsetMs = (instant: number, tz: string): number => {
-  const dtf = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  const dtf = dateTimeFormatter(tz);
   const parts = dtf.formatToParts(new Date(instant));
   const get = (type: Intl.DateTimeFormatPartTypes): number =>
     Number(parts.find((p) => p.type === type)?.value ?? "0");
@@ -202,13 +221,7 @@ const zonedTimeToUtc = (date: CalendarDate, tz: string): Date => {
 
 /** Fecha local (`YYYY-MM-DD`) de un instante en la zona `tz`. */
 export const localDateKey = (instant: Date, tz: string): string => {
-  const dtf = new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-  const parts = dtf.formatToParts(instant);
+  const parts = dateFormatter(tz).formatToParts(instant);
   const get = (type: Intl.DateTimeFormatPartTypes): string =>
     parts.find((p) => p.type === type)?.value ?? "";
   return `${get("year")}-${get("month")}-${get("day")}`;

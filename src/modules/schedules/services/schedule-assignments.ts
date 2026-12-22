@@ -12,6 +12,33 @@ export interface LoadedSchedules {
   roster: LoadedRosterEntry[];
 }
 
+interface ScheduleIndex {
+  /** Por persona, en el mismo orden en que se cargaron (vigencia más antigua primero). */
+  assignments: Map<string, LoadedAssignment[]>;
+  /** Por `persona|instante del día`. */
+  roster: Map<string, LoadedRosterEntry>;
+}
+
+const indexes = new WeakMap<LoadedSchedules, ScheduleIndex>();
+
+/** Índice de lo cargado: los reportes preguntan por cada persona y día, y recorrer las listas no escala. */
+const indexOf = (loaded: LoadedSchedules): ScheduleIndex => {
+  const known = indexes.get(loaded);
+  if (known) return known;
+  const index: ScheduleIndex = { assignments: new Map(), roster: new Map() };
+  for (const a of loaded.assignments) {
+    const list = index.assignments.get(a.userId);
+    if (list) list.push(a);
+    else index.assignments.set(a.userId, [a]);
+  }
+  for (const r of loaded.roster) {
+    const key = `${r.userId}|${r.date.getTime()}`;
+    if (!index.roster.has(key)) index.roster.set(key, r);
+  }
+  indexes.set(loaded, index);
+  return index;
+};
+
 /** Horario resuelto de un día: el real o el sintetizado de un descanso del rol. */
 export type ResolvedSchedule = WorkdaySchedule & { id: string | null };
 
@@ -67,13 +94,14 @@ export const scheduleOn = (
   userId: string,
   dayKey: string
 ): ResolvedSchedule | null => {
+  const index = indexOf(loaded);
   const dayMs = toUtcDate(dayKey).getTime();
   const base =
-    loaded.assignments.find(
-      (a) => a.userId === userId && a.validFrom.getTime() <= dayMs && (!a.validTo || a.validTo.getTime() >= dayMs)
+    index.assignments.get(userId)?.find(
+      (a) => a.validFrom.getTime() <= dayMs && (!a.validTo || a.validTo.getTime() >= dayMs)
     )?.schedule ?? null;
 
-  const entry = loaded.roster.find((r) => r.userId === userId && r.date.getTime() === dayMs);
+  const entry = index.roster.get(`${userId}|${dayMs}`);
   if (!entry) return base;
   if (entry.schedule && !entry.restDay) return entry.schedule;
 
@@ -105,6 +133,6 @@ export const scheduleOn = (
  */
 export const dayTypeOn = (loaded: LoadedSchedules, userId: string, dayKey: string): DayType | null => {
   const dayMs = toUtcDate(dayKey).getTime();
-  const entry = loaded.roster.find((r) => r.userId === userId && r.date.getTime() === dayMs);
+  const entry = indexOf(loaded).roster.get(`${userId}|${dayMs}`);
   return entry ? (entry.dayType as DayType) : null;
 };

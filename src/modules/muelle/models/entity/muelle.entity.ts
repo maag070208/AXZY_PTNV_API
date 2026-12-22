@@ -45,7 +45,6 @@ export interface MuellePermissions {
   canPublishAll: boolean;
   canSignHead: boolean;
   canSignPurchasing: boolean;
-  canSignDirection: boolean;
   canManage: boolean;
 }
 

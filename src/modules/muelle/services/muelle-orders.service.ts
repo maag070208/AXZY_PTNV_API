@@ -235,8 +235,22 @@ export class MuelleOrdersService {
     return department.name;
   }
 
+  /** Quién firmará la requisición del actor, para mostrarlo (o avisar que falta) antes de enviarla. */
+  async route(actor: MuelleActor): Promise<{ head: string[]; purchasing: string[] }> {
+    if (!actor.departmentId) return { head: [], purchasing: [] };
+    return this.roles.routeFor(actor.departmentId);
+  }
+
+  /** Sin quien firme, la requisición se quedaría detenida: se rechaza antes de crearla. */
+  private async assertRouteComplete(actor: MuelleActor): Promise<void> {
+    const route = await this.route(actor);
+    if (!isAreaApprover(actor) && route.head.length === 0) throw new HttpError(409, "MUELLE_NO_AREA_HEAD");
+    if (route.purchasing.length === 0) throw new HttpError(409, "MUELLE_NO_PURCHASING");
+  }
+
   async create(actor: MuelleActor, input: MuelleOrderCreateInput): Promise<MuelleOrderDetail> {
     const departmentName = await this.assertCanCreate(actor);
+    await this.assertRouteComplete(actor);
     if (input.quotationId) await this.assertQuotationReady(actor, input.quotationId);
 
     // Los adjuntos viajan en base64: se suben antes de la transacción. Si algo
@@ -371,7 +385,7 @@ export class MuelleOrdersService {
     const nextStatus = MUELLE_NEXT_STATUS[order.status as MuelleStatus];
     if (!nextStatus) throw new HttpError(409, "MUELLE_ORDER_INVALID_STATE");
 
-    // v3: Compras no envía a Dirección sin una cotización elegida; su firma guarda la mejor opción.
+    // v3: Compras no autoriza sin una cotización elegida; su firma guarda la mejor opción.
     let signatureComment = comment?.trim() || null;
     if (order.status === "pending_purchasing") {
       const chosen = await this.chosenPurchaseQuote(id);
@@ -689,8 +703,7 @@ export class MuelleOrdersService {
       if (isAreaApprover(actor) && actor.departmentId) {
         OR.push({ status: "pending_head", departmentId: actor.departmentId });
       }
-      if (actor.isPurchasing) OR.push({ status: "pending_purchasing" });
-      if (actor.isDirection) OR.push({ status: "pending_direction" });
+      if (actor.isPurchasing) OR.push({ status: { in: ["pending_purchasing", "pending_direction"] } });
       if (OR.length === 0) return null;
       scope = { OR };
     } else if (actor.isAdmin || actor.isPurchasing || actor.isDirection) {

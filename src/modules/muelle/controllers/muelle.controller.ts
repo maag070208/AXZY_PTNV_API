@@ -201,6 +201,10 @@ export class MuelleController {
     res.json(await this.orders.get(actorOf(res), req.params.id));
   };
 
+  orderRoute = async (_req: Request, res: Response) => {
+    res.json(await this.orders.route(actorOf(res)));
+  };
+
   createOrder = async (req: Request, res: Response) => {
     const input = MuelleOrderCreateDto.parse(req.body);
     const order = await this.orders.create(actorOf(res), input);

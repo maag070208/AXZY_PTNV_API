@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { canAddCalendarEvent, parseLocalDate } from "../../src/modules/muelle/services/muelle-calendar.service";
 import { canCreateSurvey } from "../../src/modules/muelle/services/muelle-surveys.service";
-import { canReviewFeedback } from "../../src/modules/muelle/services/muelle-feedback.service";
+import { MuelleFeedbackService, canReviewFeedback } from "../../src/modules/muelle/services/muelle-feedback.service";
 import { canEditSuppliers, canViewSuppliers } from "../../src/modules/muelle/services/muelle-suppliers.service";
 import {
   MuelleBirthdayDto,
@@ -47,6 +47,28 @@ test.describe("Muelle v3 · permisos por módulo", () => {
     expect(canReviewFeedback(as({ isDirection: true }))).toBe(true);
     expect(canReviewFeedback(as({ isFeedbackReviewer: true }))).toBe(true);
     expect(canReviewFeedback(as({ isAdmin: true }))).toBe(false);
+  });
+});
+
+test.describe("Muelle · buzón visible para el personal", () => {
+  const whereOf = async (actor: MuelleActor, status?: string) => {
+    let where: unknown;
+    const db = { muelleFeedback: { findMany: async (args: { where: unknown }) => ((where = args.where), []) } };
+    await new MuelleFeedbackService(db as never).list(actor, status);
+    return where;
+  };
+
+  test("sin ningún rol se lee el tablero, pero no los privados de otros", async () => {
+    expect(await whereOf(base)).toEqual({ OR: [{ isPublic: true }, { senderId: "u1" }] });
+    expect(await whereOf(base, "new")).toEqual({ status: "new", OR: [{ isPublic: true }, { senderId: "u1" }] });
+  });
+
+  test("quien revisa ve todos", async () => {
+    expect(await whereOf(as({ isFeedbackReviewer: true }), "all")).toEqual({});
+  });
+
+  test("leer no da permiso de responder", async () => {
+    await expect(new MuelleFeedbackService({} as never).review(base, "f1", { status: "resolved" })).rejects.toMatchObject({ status: 403 });
   });
 });
 

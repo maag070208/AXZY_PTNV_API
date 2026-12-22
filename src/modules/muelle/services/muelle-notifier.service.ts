@@ -72,9 +72,6 @@ export class MuelleNotifier {
       if (order.status === "pending_purchasing") {
         return this.roles.signersFor(order.status, order.departmentId);
       }
-      if (order.status === "pending_direction") {
-        return this.roles.signersFor(order.status, order.departmentId);
-      }
       // authorized: avisa al solicitante y a Compras (es quien surte).
       return [order.requesterId, ...(await this.roles.peopleWith("isPurchasing"))];
     }

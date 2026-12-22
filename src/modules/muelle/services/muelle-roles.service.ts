@@ -72,7 +72,6 @@ export class MuelleRolesService {
       canPublishAll: actor.isAdmin,
       canSignHead: approver,
       canSignPurchasing: actor.isPurchasing,
-      canSignDirection: actor.isDirection,
       canManage: actor.isAdmin,
     };
   }
@@ -113,8 +112,7 @@ export class MuelleRolesService {
   /** A quién le toca la siguiente firma (para avisarle). */
   async signersFor(status: string, departmentId: string): Promise<string[]> {
     if (status === "pending_head") return this.headsOf(departmentId);
-    if (status === "pending_purchasing") return this.peopleWith("isPurchasing");
-    if (status === "pending_direction") return this.peopleWith("isDirection");
+    if (status === "pending_purchasing" || status === "pending_direction") return this.peopleWith("isPurchasing");
     return [];
   }
 
@@ -129,6 +127,19 @@ export class MuelleRolesService {
         select: { userId: true },
       })
       .then((rows) => rows.map((r) => r.userId));
+  }
+
+  /** Quiénes firmarían una requisición nueva de esta área, por nombre. */
+  async routeFor(departmentId: string): Promise<{ head: string[]; purchasing: string[] }> {
+    const nameOf = { select: { user: { select: { name: true } } }, orderBy: { user: { name: "asc" } } } as const;
+    const [head, purchasing] = await Promise.all([
+      this.db.muellePersonRole.findMany({
+        where: { OR: [{ isHead: true }, { isManager: true }], user: { active: true, departmentId } },
+        ...nameOf,
+      }),
+      this.db.muellePersonRole.findMany({ where: { isPurchasing: true, user: { active: true } }, ...nameOf }),
+    ]);
+    return { head: head.map((r) => r.user.name), purchasing: purchasing.map((r) => r.user.name) };
   }
 
   /** Personas activas: de un área, o de todo el hotel si `departmentId` es null (v3). */

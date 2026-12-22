@@ -12,7 +12,7 @@ import { TimeClockReportService } from "@modules/time-clock/services/time-clock-
 import { comparePayrollOrder } from "./payroll-order";
 import { dayTypeOn, type DayType, loadScheduleAssignments, scheduleOn } from "./schedule-assignments";
 import { alignByPerson } from "./shift-alignment";
-import { computeWorkday, dateKeyOf, scheduledStartAt, shiftOf, toUtcDate } from "./workday-rules";
+import { computeWorkday, dateKeyOf, missedEntryToday, scheduledStartAt, shiftOf, toUtcDate } from "./workday-rules";
 import type {
   WeeklyAttendanceDay,
   WeeklyAttendanceDayStatus,
@@ -99,7 +99,8 @@ export class WeeklyAttendanceService {
     const range = resolveReportRange("WEEK", dateKey, timezone, weekStart);
     const firstDay = localDateKey(range.start, timezone);
     const days = Array.from({ length: 7 }, (_, i) => addDays(firstDay, i));
-    const today = localDateKey(new Date(), timezone);
+    const now = Date.now();
+    const today = localDateKey(new Date(now), timezone);
 
     // Sesiones del reloj de la semana (una fila por sesión), por persona y día.
     const sessions = (
@@ -157,7 +158,7 @@ export class WeeklyAttendanceService {
       sessions,
       (id, day) => scheduleOn(assignments, id, day),
       timezone,
-      Date.now()
+      now
     )) {
       const key = `${s.employeeId}|${s.date}`;
       sessionsByKey.set(key, [...(sessionsByKey.get(key) ?? []), s]);
@@ -188,8 +189,9 @@ export class WeeklyAttendanceService {
         else if (daySessions.length > 0) {
           status = incomplete ? "INCOMPLETE" : workday.restDay ? "REST_WORKED" : workday.extraMin > 0 ? "OVERTIME" : "WORKED";
         } else if (workday.restDay) status = "REST";
-        // Hoy sin checadas todavía, o sin horario (no se sabe si le tocaba): sin información.
-        else if (dayKey === today || workday.withoutSchedule) status = "NO_INFO";
+        // Sin horario (no se sabe si le tocaba), u hoy antes de su hora de entrada: sin información.
+        else if (workday.withoutSchedule) status = "NO_INFO";
+        else if (dayKey === today && !missedEntryToday(schedule, dayKey, timezone, now)) status = "NO_INFO";
         else status = "ABSENCE";
 
         const decision = approvalByKey.get(`${person.id}|${dayKey}`);

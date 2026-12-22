@@ -3809,6 +3809,8 @@ model MuelleFeedback {
   sender       User?       @relation("MuelleFeedbackSender", fields: [senderId], references: [id], onDelete: SetNull)
   /// new | in_review | resolved
   status       String      @db.VarChar(20)
+  /// Visible para todo el personal. Los enviados antes del tablero público se quedan privados.
+  isPublic     Boolean     @default(false)
   reply        String?     @db.VarChar(2000)
   reviewedById String?
   reviewedBy   User?       @relation("MuelleFeedbackReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)

@@ -10,7 +10,7 @@ import type {
 } from "@modules/access/models/entity/access.entity";
 import { dayTypeOn, loadScheduleAssignments, scheduleOn, type LoadedSchedules } from "./schedule-assignments";
 import { alignByPerson } from "./shift-alignment";
-import { computeWorkday, dateKeyOf, scheduledStartAt, toUtcDate, type Workday, type WorkdaySchedule } from "./workday-rules";
+import { computeWorkday, dateKeyOf, missedEntryToday, toUtcDate, type Workday, type WorkdaySchedule } from "./workday-rules";
 import type {
   AttendanceDayStatus,
   AttendanceSource,
@@ -39,14 +39,7 @@ const SORTERS: Record<string, (a: PeopleAttendanceRow, b: PeopleAttendanceRow) =
   workedMinutes: (a, b) => a.workedMinutes - b.workedMinutes,
 };
 
-/**
- * Una entrada abierta suma lo que lleva transcurrido solo si empezó hace menos
- * de esto (en el reloj una jornada abierta dura máximo 13 h; en la bitácora una
- * entrada olvidada de hace días no debe inflar las horas).
- */
-const LIVE_ENTRY_MAX_MS = 24 * 60 * 60 * 1000;
-const MS_PER_MINUTE = 60 * 1000;
-const MS_PER_HOUR = 60 * MS_PER_MINUTE;
+const MS_PER_HOUR = 60 * 60 * 1000;
 
 const addDays = (dayKey: string, days: number): string => {
   const d = toUtcDate(dayKey);
@@ -149,7 +142,6 @@ export class PeopleAttendanceService {
       const open = sessions.find((s) => s.incident === "OPEN_ENTRY" && s.entryAt);
       // En sitio: entrada sola dentro del tope, o (reloj) la última checada fue entrada/regreso.
       const onSite = Boolean(open) || sessions.some((s) => s.onSite === true);
-      const openFor = open?.entryAt ? at.now - Date.parse(open.entryAt) : 0;
       const entries = sessions.flatMap((s) => (s.entryAt ? [s.entryAt] : [])).sort();
       const exits = sessions.flatMap((s) => (s.exitAt ? [s.exitAt] : [])).sort();
       const has = (incident: AccessReportSessionRow["incident"]) => sessions.some((s) => s.incident === incident);
@@ -162,8 +154,8 @@ export class PeopleAttendanceService {
         entryAt: entries[0] ?? null,
         // Mientras sigue en sitio no hay salida que mostrar.
         exitAt: onSite ? null : exits[exits.length - 1] ?? null,
-        workedMinutes:
-          workday.workedMin + (openFor > 0 && openFor < LIVE_ENTRY_MAX_MS ? Math.round(openFor / MS_PER_MINUTE) : 0),
+        // Solo jornadas cerradas, como Pre nómina: las horas de quien sigue en sitio se suman al checar salida.
+        workedMinutes: workday.workedMin,
         lateMinutes: workday.lateMin,
         onSite,
         ...this.timeline(sessions),
@@ -268,8 +260,5 @@ const dayStatus = (
   if (workday.withoutSchedule) return "NO_INFO";
   if (workday.restDay) return "REST";
   if (date < at.today) return "ABSENCE";
-  // Hoy: es falta en cuanto pasa su entrada más la tolerancia sin registrar.
-  const start = scheduledStartAt(schedule, date, at.timezone);
-  const tolerance = (schedule?.entryToleranceMin ?? 0) * MS_PER_MINUTE;
-  return start && at.now > start.getTime() + tolerance ? "ABSENCE" : "PENDING";
+  return missedEntryToday(schedule, date, at.timezone, at.now) ? "ABSENCE" : "PENDING";
 };

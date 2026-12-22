@@ -100,6 +100,7 @@ const db = {
         .map((userId) => ({ userId, validFrom: new Date("2026-01-01T00:00:00.000Z"), validTo: null, schedule: officeHours }));
     },
   },
+  scheduleRosterEntry: { findMany: async () => [] },
 } as unknown as PrismaClient;
 
 const source = {
@@ -142,13 +143,13 @@ test.describe("PeopleAttendanceService", () => {
     expect(data.find((r) => r.employeeId === "luis")!.days[5].status).toBe("PENDING");
   });
 
-  test("retardo, en sitio, horas en curso y salida pendiente del día", async () => {
+  test("retardo, en sitio, horas cerradas y salida pendiente del día", async () => {
     const { data } = await query();
     const ana = data.find((r) => r.employeeId === "ana")!;
     expect(ana.days[1]).toMatchObject({ lateMinutes: 30, workedMinutes: 450 });
-    // Hoy: entró 09:20 y sigue dentro → 40 min transcurridos, sin salida que mostrar.
-    expect(ana.days[5]).toMatchObject({ entryAt: at("21", "09:20"), exitAt: null, onSite: true, lateMinutes: 20, workedMinutes: 40 });
-    expect(ana).toMatchObject({ workedMinutes: 475 + 450 + 40, onSite: true, hasRecords: true, lateDays: 2, absences: 1 });
+    // Hoy: entró 09:20 y sigue dentro → sus horas cuentan al checar salida, igual que en Pre nómina.
+    expect(ana.days[5]).toMatchObject({ entryAt: at("21", "09:20"), exitAt: null, onSite: true, lateMinutes: 20, workedMinutes: 0 });
+    expect(ana).toMatchObject({ workedMinutes: 475 + 450, onSite: true, hasRecords: true, lateDays: 2, absences: 1 });
 
     const maria = data.find((r) => r.employeeId === "maria")!;
     expect(maria.days[1].incident).toBe("ENTRY_WITHOUT_EXIT");
@@ -167,7 +168,7 @@ test.describe("PeopleAttendanceService", () => {
       absences: 5,
       withoutExit: 1,
       withoutEntry: 0,
-      workedMinutes: 475 + 450 + 40 + 240,
+      workedMinutes: 475 + 450 + 240,
     });
     expect(summary.range.days).toEqual(["16", "17", "18", "19", "20", "21", "22"].map((d) => `2026-09-${d}`));
     expect(summary.range.today).toBe("2026-09-21");
