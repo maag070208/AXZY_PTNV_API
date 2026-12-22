@@ -1,7 +1,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
-import { personnelWhere } from "@core/permissions";
+import { activeStaffWhere, personnelWhere } from "@core/permissions";
 import { systemLanguage, t, type Language } from "@core/i18n";
 import { broadcastToUser } from "@core/services/ably";
 import { enqueueEmail } from "@core/services/email-queue";
@@ -68,6 +68,8 @@ export interface RecordsSummary {
   employees: number;
   complete: number;
   missingRequired: number;
+  /** Incompletos que sí entregaron lo obligatorio: les faltan otros documentos o datos. */
+  missingOther: number;
   missingDocuments: number;
   missingFields: number;
 }
@@ -86,7 +88,7 @@ export class EmployeeRecordsService {
     private readonly notifications?: NotificationPort
   ) {}
 
-  async gaps(where: Prisma.UserWhereInput = {}): Promise<{ summary: RecordsSummary; rows: EmployeeRecordGaps[] }> {
+  async gaps(where?: Prisma.UserWhereInput): Promise<{ summary: RecordsSummary; rows: EmployeeRecordGaps[] }> {
     const [types, people] = await Promise.all([
       this.db.documentType.findMany({
         where: { active: true },
@@ -94,7 +96,8 @@ export class EmployeeRecordsService {
         include: { scopes: { select: { departmentId: true, subareaId: true } } },
       }),
       this.db.user.findMany({
-        where: { AND: [personnelWhere(), { active: true }, where] },
+        // El tablero cuenta la plantilla activa; el aviso a una persona vale también para externos.
+        where: where ? { AND: [personnelWhere(), { active: true }, where] } : activeStaffWhere(),
         select: personSelect,
         orderBy: { name: "asc" },
       }),
@@ -130,6 +133,7 @@ export class EmployeeRecordsService {
         employees: rows.length,
         complete: rows.filter((r) => !r.missingRequired.length && !r.missingDocuments.length && !r.missingFields.length).length,
         missingRequired: rows.filter((r) => r.missingRequired.length > 0).length,
+        missingOther: rows.filter((r) => !r.missingRequired.length && (r.missingDocuments.length > 0 || r.missingFields.length > 0)).length,
         missingDocuments: rows.filter((r) => r.missingDocuments.length > 0).length,
         missingFields: rows.filter((r) => r.missingFields.length > 0).length,
       },

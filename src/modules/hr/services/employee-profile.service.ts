@@ -3,7 +3,7 @@ import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { localDateKey, resolveTimezone } from "@core/utils/timezone";
 import { toUtcDate } from "@modules/schedules/services/workday-rules";
-import { personnelWhere, staffRoleKeys, roleKeys } from "@core/permissions";
+import { activeStaffWhere, personnelWhere, staffRoleKeys, roleKeys } from "@core/permissions";
 import { paginatedQuery } from "@core/db/table";
 import {
   filterBool,
@@ -47,17 +47,19 @@ export class EmployeeProfileService {
     for (const row of byRole) byRoleCount[row.role] = row._count._all;
 
     const total = byRole.reduce((acc, row) => acc + row._count._all, 0);
-    const active = await this.db.user.count({
-      where: { AND: [personnelWhere(), { active: true }] },
-    });
+    const [active, external] = await Promise.all([
+      this.db.user.count({ where: activeStaffWhere() }),
+      this.db.user.count({ where: { AND: [personnelWhere(), { active: true, payrollType: "EXTERNAL" }] } }),
+    ]);
 
-    return { total, active, inactive: total - active, roles: byRoleCount };
+    return { total, active, inactive: total - active - external, external, roles: byRoleCount };
   }
 
   async table(params: ITDataTableFetchParams): Promise<ITDataTableResponse<any>> {
     const { filters } = params;
     // `name` solo guarda el primer nombre: la búsqueda por nombre cubre los 4 campos.
     const nameFilter = filterText(filters, "name");
+    const external = filterBool(filters, "external");
     const where: Prisma.UserWhereInput = {
       // Personal = rol de personal o número de empleado (ADMIN/RH empleados incluidos).
       AND: [personnelWhere()],
@@ -78,6 +80,7 @@ export class EmployeeProfileService {
       subareaId: filterId(filters, "subareaId"),
       // La app KMP manda "true"/"false" como texto: `filterBool` acepta ambos.
       active: filterBool(filters, "active"),
+      ...(external !== undefined && { payrollType: external ? "EXTERNAL" : { not: "EXTERNAL" } }),
     };
 
     const orderBy = orderByOf(

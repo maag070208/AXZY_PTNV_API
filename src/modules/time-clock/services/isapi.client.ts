@@ -17,9 +17,12 @@ import type {
 export class IsapiConnectionError extends Error {}
 
 /** El reloj rechazó usuario/contraseña. */
+/** Texto con que se guarda el rechazo de contraseña en el timeline del reloj. */
+export const AUTH_ERROR_MESSAGE = "The time clock rejected the credentials (TIME_CLOCK_USER / TIME_CLOCK_PASS)";
+
 export class IsapiAuthError extends Error {
   constructor() {
-    super("The time clock rejected the credentials (TIME_CLOCK_USER / TIME_CLOCK_PASS)");
+    super(AUTH_ERROR_MESSAGE);
     this.name = "IsapiAuthError";
   }
 }

@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
+import { activeStaffWhere } from "@core/permissions";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { paginatedQuery } from "@core/db/table";
 import {
@@ -23,10 +24,19 @@ export class DepartmentService {
           where: { active: true },
           orderBy: { name: "asc" },
         },
-        _count: { select: { users: true } },
+        _count: { select: { users: { where: activeStaffWhere() } } },
       },
       orderBy: { name: "asc" },
     });
+  }
+
+  /** Plantilla activa total y cuántos no tienen departamento: la suma de las tarjetas más ellos da el total. */
+  async headcount() {
+    const [total, withoutDepartment] = await Promise.all([
+      this.db.user.count({ where: activeStaffWhere() }),
+      this.db.user.count({ where: { AND: [activeStaffWhere(), { departmentId: null }] } }),
+    ]);
+    return { total, withoutDepartment };
   }
 
   async table(params: ITDataTableFetchParams): Promise<ITDataTableResponse<any>> {
@@ -54,7 +64,7 @@ export class DepartmentService {
         where: { active: true },
         orderBy: { name: "asc" },
       },
-      _count: { select: { users: true } },
+      _count: { select: { users: { where: activeStaffWhere() } } },
     };
 
     return paginatedQuery<any>({
@@ -83,7 +93,7 @@ export class DepartmentService {
         },
         _count: {
           select: {
-            users: true,
+            users: { where: activeStaffWhere() },
             tickets: { where: { deletedAt: null } },
           },
         },

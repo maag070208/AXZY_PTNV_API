@@ -221,6 +221,7 @@ export const createSchedulesRouter = (controller: ScheduleController): Router =>
 
   router.post("/assignments", requiresPermission("schedules.manage"), asyncHandler(controller.assign));
   router.post("/assignments/remove", requiresPermission("schedules.manage"), asyncHandler(controller.removeAssignments));
+  router.get("/assignments/current", requiresPermission("schedules.view"), asyncHandler(controller.currentAssignments));
   router.post("/assignments/query", requiresPermission("schedules.view"), asyncHandler(controller.assignmentsTable));
 
   // Rol semanal (antes de las rutas `/:id`).

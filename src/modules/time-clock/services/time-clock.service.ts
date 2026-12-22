@@ -18,6 +18,7 @@ import {
   startOfLocalDay,
 } from "@core/utils/timezone";
 import type { AuditLogger } from "@modules/users/services/user.service";
+import { clockConnection } from "./clock-summary";
 import { IsapiAuthError, IsapiClient } from "./isapi.client";
 import type {
   TimeClockImportInput,
@@ -801,17 +802,14 @@ export class TimeClockService {
     });
     const bySerial = new Map(totals.map((t) => [t.clockSerial, t]));
 
-    // Tras un reinicio (o una actualización) la memoria está vacía: sin esto el
-    // panel diría "sin sincronizar" aunque el timeline tenga el último intento
-    // guardado. Se hidrata con el más reciente de la base.
-    const sinMemoria = clocks.filter((r) => !this.statuses.get(r.serialNumber)?.lastRun);
-    const ultimos = sinMemoria.length
-      ? await this.db.timeClockSyncEvent.findMany({
-          where: { clockSerial: { in: sinMemoria.map((r) => r.serialNumber) } },
-          orderBy: { startedAt: "desc" },
-          distinct: ["clockSerial"],
-        })
-      : [];
+    // El último intento guardado de cada reloj: de él sale el estado (la misma
+    // regla que el Dashboard del reloj) y suple a la memoria tras un reinicio.
+    const ultimos = await this.db.timeClockSyncEvent.findMany({
+      where: { clockSerial: { in: clocks.map((r) => r.serialNumber) } },
+      orderBy: { startedAt: "desc" },
+      distinct: ["clockSerial"],
+    });
+    const now = new Date();
     const ultimoPorSerial = new Map(ultimos.map((e) => [e.clockSerial, e]));
 
     return clocks.map((r) => {
@@ -827,6 +825,7 @@ export class TimeClockService {
         model: r.model,
         lastSerialNo: r.lastSerialNo,
         syncedAt: r.syncedAt,
+        connection: clockConnection(guardado ?? null, r.syncedAt, now),
         punches: total?._count._all ?? 0,
         lastPunch: total?._max.occurredAt ?? null,
         inProgress: clockStatus?.inProgress ?? null,

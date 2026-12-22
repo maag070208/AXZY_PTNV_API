@@ -100,6 +100,7 @@ export const createDepartmentRouter = (controller: DepartmentController): Router
 
   router.get("/", asyncHandler(controller.list));
   router.post("/query", asyncHandler(controller.table));
+  router.get("/headcount", asyncHandler(controller.headcount));
   router.get("/:id", asyncHandler(controller.getOne));
 
   router.post("/", requiresPermission("departments.manage"), asyncHandler(controller.create));

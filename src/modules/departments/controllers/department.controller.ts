@@ -12,6 +12,10 @@ export class DepartmentController {
     res.json(data);
   };
 
+  headcount = async (_req: Request, res: Response) => {
+    res.json(await this.departments.headcount());
+  };
+
   table = async (req: Request, res: Response) => {
     const params = parseTableParams(req.body);
     const { data, total } = await this.departments.table(params);

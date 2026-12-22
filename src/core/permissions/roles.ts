@@ -121,6 +121,28 @@ export const personnelWhere = (): Prisma.UserWhereInput => ({
   OR: [{ role: { in: staffRoleKeys() } }, { employeeNumber: { not: null } }],
 });
 
+/** Personal en nómina: `personnelWhere` sin los externos (sus horas no se pagan aquí). */
+export const payrollStaffWhere = (): Prisma.UserWhereInput => ({
+  AND: [personnelWhere(), { payrollType: { not: "EXTERNAL" } }],
+});
+
+/**
+ * Plantilla activa: la ÚNICA regla de "cuántos somos". La usan Personal,
+ * Directorio, Asistencias, Departamentos y los tableros, para que todas den el
+ * mismo número. Deja fuera bajas, externos y cuentas de sistema.
+ */
+export const activeStaffWhere = (): Prisma.UserWhereInput => ({
+  AND: [payrollStaffWhere(), { active: true }],
+});
+
+/** Equivalente a `activeStaffWhere` para una fila ya leída. */
+export const isActiveStaff = (user: {
+  role: string;
+  employeeNumber?: string | null;
+  payrollType?: string | null;
+  active: boolean;
+}): boolean => user.active && user.payrollType !== "EXTERNAL" && isPersonnel(user);
+
 /** Lee `roles` y deja la cache cargada. */
 export const loadRolesFromDb = async (db: PrismaClient): Promise<void> => {
   const rows = await db.role.findMany({

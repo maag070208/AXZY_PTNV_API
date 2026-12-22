@@ -167,6 +167,10 @@ export interface AccessReportPerson {
   active: boolean;
   /** Solo el reloj checador lo informa; `false` = número del reloj sin usuario. */
   linked?: boolean;
+  /** `false` = no es de la plantilla activa (baja, externo, cuenta de sistema o número sin vincular). */
+  staff?: boolean;
+  /** `false` = persona sin número en ningún reloj: no hay forma de saber si asistió. */
+  hasClock?: boolean;
 }
 
 /** Rango `[start, end)` resuelto de un reporte de entradas/salidas. */

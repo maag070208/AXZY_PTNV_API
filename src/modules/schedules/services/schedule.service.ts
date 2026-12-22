@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
+import { activeStaffWhere } from "@core/permissions";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { ci, orderByOf, type ITDataTableFetchParams, type TableFilters, type ITDataTableResponse } from "@core/utils/table";
 import {
@@ -17,6 +18,7 @@ import { computeWorkday, dateKeyOf, shiftOf, toUtcDate } from "./workday-rules";
 import { loadScheduleAssignments, scheduleOn } from "./schedule-assignments";
 import { alignSessionsToSchedules } from "./shift-alignment";
 import type {
+  CurrentScheduleRow,
   ScheduleOvertimeDay,
   ScheduleOvertimeRow,
   ScheduleOvertimeSummary,
@@ -183,6 +185,38 @@ export class ScheduleService {
       userId: a.userId,
       employeeName: a.user?.name ?? "—",
       employeeNumber: a.user?.employeeNumber ?? null,
+    }));
+  }
+
+  /** Plantilla activa con el horario que tiene hoy (`null` = sin horario), para la pantalla de asignar. */
+  async currentAssignments(): Promise<CurrentScheduleRow[]> {
+    const today = toUtcDate(localDateKey(new Date(), await resolveTimezoneWithConfig(undefined, this.sysConfig)));
+    const people = await this.db.user.findMany({
+      where: activeStaffWhere(),
+      orderBy: { name: "asc" },
+      select: {
+        id: true,
+        name: true,
+        employeeNumber: true,
+        jobTitle: true,
+        department: { select: { id: true, name: true } },
+        scheduleAssignments: {
+          where: { validFrom: { lte: today }, OR: [{ validTo: null }, { validTo: { gte: today } }] },
+          orderBy: { validFrom: "desc" },
+          take: 1,
+          select: { schedule: { select: { id: true, name: true } } },
+        },
+      },
+    });
+    return people.map((p) => ({
+      userId: p.id,
+      name: p.name,
+      employeeNumber: p.employeeNumber,
+      jobTitle: p.jobTitle,
+      departmentId: p.department?.id ?? null,
+      departmentName: p.department?.name ?? null,
+      scheduleId: p.scheduleAssignments[0]?.schedule?.id ?? null,
+      scheduleName: p.scheduleAssignments[0]?.schedule?.name ?? null,
     }));
   }
 

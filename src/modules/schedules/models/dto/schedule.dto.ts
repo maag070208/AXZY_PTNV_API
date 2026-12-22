@@ -291,6 +291,7 @@ export const PeopleAttendanceResponseSchema = registry.register(
     total: z.number(),
     summary: z.object({
       people: z.number(),
+      others: z.number(),
       withRecords: z.number(),
       withoutRecords: z.number(),
       onSite: z.number(),

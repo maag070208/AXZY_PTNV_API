@@ -110,6 +110,7 @@ export const TimeClockDeviceSchema = registry.register(
     model: z.string().nullable(),
     lastSerialNo: z.number().int(),
     syncedAt: z.string().nullable(),
+    connection: z.enum(["ONLINE", "NO_RESPONSE", "PAUSED_CREDENTIALS", "NOT_READ", "STALE"]),
     punches: z.number().int(),
     lastPunch: z.string().nullable(),
     inProgress: TimeClockProgressSchema.nullable(),

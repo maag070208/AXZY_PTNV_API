@@ -255,7 +255,10 @@ export type PeopleAttendanceView = "ALL" | "INCIDENTS" | "ON_SITE" | "WITHOUT_RE
 
 /** Totales de todas las personas del filtro (no dependen de la vista ni de la página). */
 export interface PeopleAttendanceSummary {
+  /** Plantilla activa del filtro (mismo número que Personal). */
   people: number;
+  /** Filas fuera de la plantilla: bajas, externos o números del reloj sin vincular. */
+  others: number;
   withRecords: number;
   withoutRecords: number;
   onSite: number;
@@ -274,4 +277,16 @@ export interface PeopleAttendanceSummary {
     /** Hoy en la zona del reporte. */
     today: string;
   };
+}
+
+/** Persona de la plantilla activa con su horario vigente hoy. */
+export interface CurrentScheduleRow {
+  userId: string;
+  name: string;
+  employeeNumber: string | null;
+  jobTitle: string | null;
+  departmentId: string | null;
+  departmentName: string | null;
+  scheduleId: string | null;
+  scheduleName: string | null;
 }

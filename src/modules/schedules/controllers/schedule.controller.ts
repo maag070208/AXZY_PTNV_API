@@ -155,6 +155,10 @@ export class ScheduleController {
     res.json(await this.service.scheduleAssignees(req.params.id));
   };
 
+  currentAssignments = async (_req: Request, res: Response): Promise<void> => {
+    res.json(await this.service.currentAssignments());
+  };
+
   assignmentsTable = async (req: Request, res: Response): Promise<void> => {
     const params = parseTableParams(req.body);
     const { data, total } = await this.service.assignmentsTable(params);

@@ -1,5 +1,6 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
+import { activeStaffWhere, isActiveStaff } from "@core/permissions";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { ci, paginatedTable, type ITDataTableFetchParams, type TableFilters } from "@core/utils/table";
 import {
@@ -50,6 +51,8 @@ const universeSelect = {
   employeeNumber: true,
   jobTitle: true,
   active: true,
+  role: true,
+  payrollType: true,
   department: { select: { id: true, name: true } },
 } as const;
 
@@ -109,6 +112,8 @@ export class TimeClockReportService {
     const fromAttendance = await this.onlyAttendanceClocks();
     const universe = await this.universe(range, includeInactive, fromAttendance);
     if (withAccess) await this.addAccessPeople(universe, range);
+    // `wholeStaff`: la vista por persona lista a toda la plantilla, también a quien no tiene reloj.
+    if (filters.wholeStaff === true) await this.addStaffWithoutClock(universe);
     const people = this.filter(universe, filters);
 
     const numbers = people.flatMap((p) => p.clockNumbers);
@@ -246,6 +251,7 @@ export class TimeClockReportService {
         jobTitle: user.jobTitle,
         department: user.department,
         active: user.active,
+        staff: isActiveStaff(user),
         linked: true,
         clockNumbers: [],
       };
@@ -289,6 +295,19 @@ export class TimeClockReportService {
     const users = await this.db.user.findMany({ where: { id: { in: missing } }, select: universeSelect });
     for (const user of users) {
       universe.push({ ...user, linked: true, clockNumbers: [] });
+    }
+  }
+
+  /** Plantilla activa sin número en el reloj, para que el total de personas sea el de Personal. */
+  private async addStaffWithoutClock(universe: Person[]): Promise<void> {
+    const known = new Set(universe.map((p) => p.id));
+    const staff = await this.db.user.findMany({
+      where: { AND: [activeStaffWhere(), { timeClockEmployees: { none: {} } }] },
+      select: universeSelect,
+    });
+    for (const user of staff) {
+      if (known.has(user.id)) continue;
+      universe.push({ ...user, linked: true, staff: true, hasClock: false, clockNumbers: [] });
     }
   }
 

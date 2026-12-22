@@ -80,7 +80,7 @@ const people = [
   person("ana", "Ana Palma"),
   person("luis", "Luis Pérez"),
   person("maria", "María Gómez"),
-  person("reloj:777", "Reloj 777", { linked: false, department: null }),
+  person("reloj:777", "Reloj 777", { linked: false, staff: false, department: null }),
 ];
 const sessions = [
   session("ana", "16", "09:05", "17:00"), // a tiempo (dentro de la tolerancia)
@@ -160,8 +160,9 @@ test.describe("PeopleAttendanceService", () => {
   test("resumen de todas las personas, con los días del periodo y hoy", async () => {
     const { summary } = await query({ view: "ON_SITE" });
     expect(summary).toMatchObject({
-      people: 4,
-      withRecords: 3,
+      people: 3,
+      others: 1,
+      withRecords: 2,
       withoutRecords: 1,
       onSite: 1,
       lateDays: 2,
@@ -172,6 +173,16 @@ test.describe("PeopleAttendanceService", () => {
     });
     expect(summary.range.days).toEqual(["16", "17", "18", "19", "20", "21", "22"].map((d) => `2026-09-${d}`));
     expect(summary.range.today).toBe("2026-09-21");
+  });
+
+  test("quien no tiene reloj cuenta como plantilla pero nunca como falta", async () => {
+    const alone = {
+      sessions: async () => ({ ...(await source.sessions()), people: [person("luis", "Luis Pérez", { hasClock: false })], rows: [] }),
+    };
+    const noClock = new PeopleAttendanceService({ TIME_CLOCK: alone, ACCESS: alone }, db, () => NOW);
+    const { data, summary } = await noClock.report("TIME_CLOCK", { page: 1, limit: 25, filters: {} });
+    expect(summary).toMatchObject({ people: 1, others: 0, absences: 0, withoutRecords: 1 });
+    expect(data[0].days.every((d) => d.status === "NO_INFO")).toBe(true);
   });
 
   test("vistas rápidas, orden y paginación", async () => {

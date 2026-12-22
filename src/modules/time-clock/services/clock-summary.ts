@@ -1,3 +1,4 @@
+import { AUTH_ERROR_MESSAGE } from "./isapi.client";
 import { localDateKey, startOfLocalDay } from "@core/utils/timezone";
 
 /**
@@ -71,13 +72,19 @@ export interface ClockAlert {
 }
 
 /**
- * Clasifica la conexión a partir de la última lectura del equipo. `null` = no
- * se intentó (p. ej. el reloj no tiene dirección).
+ * Estado de un reloj: UNA sola regla para Checadas, el Dashboard del reloj y el
+ * tablero de sistema. Sale del último intento de sincronización guardado y de
+ * la hora de la última copia, no de una lectura aparte: si dos pantallas
+ * midieran cosas distintas volverían a contradecirse.
  */
-export const classifyConnection = (read: ReadResult): ConnectionState => {
-  if (read === null) return "NOT_READ";
-  if (read.ok) return "ONLINE";
-  return read.authError ? "PAUSED_CREDENTIALS" : "NO_RESPONSE";
+export const clockConnection = (
+  lastSync: { ok: boolean; error: string | null } | null,
+  syncedAt: Date | null,
+  now: Date
+): ConnectionState => {
+  if (lastSync && !lastSync.ok) return lastSync.error === AUTH_ERROR_MESSAGE ? "PAUSED_CREDENTIALS" : "NO_RESPONSE";
+  if (!syncedAt) return "NOT_READ";
+  return isSyncStale(syncedAt, now) ? "STALE" : "ONLINE";
 };
 
 /** Alertas de un reloj y del padrón, en orden de prioridad. */

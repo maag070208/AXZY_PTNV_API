@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { localDateKey, resolveTimezoneWithConfig, startOfLocalDay } from "@core/utils/timezone";
+import { clockConnection } from "@modules/time-clock/services/clock-summary";
 import { scopeOf, visibleTickets, type UserPermissions } from "@core/permissions";
 
 type SysConfigReader = (key: string) => Promise<string | null>;
@@ -206,9 +207,21 @@ export class WorkDashboardService {
       this.db.emailLog.count({ where: { status: "FAILED", createdAt: { gte: since } } }),
       this.db.emailLog.count({ where: { status: "PENDING" } }),
     ]);
+    const events = await this.db.timeClockSyncEvent.findMany({
+      where: { clockSerial: { in: clocks.map((c) => c.serialNumber) } },
+      orderBy: { startedAt: "desc" },
+      distinct: ["clockSerial"],
+      select: { clockSerial: true, ok: true, error: true },
+    });
+    const lastSync = new Map(events.map((e) => [e.clockSerial, e]));
+    const now = new Date();
     return {
       inventoryAudit: audit ? { title: audit.title, detail: audit.detail, at: audit.createdAt.toISOString() } : null,
-      clocks: clocks.map((c) => ({ ...c, syncedAt: c.syncedAt?.toISOString() ?? null })),
+      clocks: clocks.map((c) => ({
+        ...c,
+        connection: clockConnection(lastSync.get(c.serialNumber) ?? null, c.syncedAt, now),
+        syncedAt: c.syncedAt?.toISOString() ?? null,
+      })),
       failedEmailsLast7Days: failedEmails,
       pendingEmails,
     };

@@ -5,9 +5,8 @@ import { IsapiAuthError, IsapiClient } from "./isapi.client";
 import type { TimeClockCredentials } from "./time-clock.service";
 import {
   buildAlerts,
-  classifyConnection,
+  clockConnection,
   hourlyCounts,
-  isSyncStale,
   type ClockAlert,
   type ClockFacts,
   type ReadResult,
@@ -135,13 +134,11 @@ export class TimeClockSummaryService {
             orderBy: { occurredAt: "desc" },
           })
         : [];
-      // Contesta pero no sincroniza: no está «en línea» aunque el equipo responda.
-      const readState = classifyConnection(device.read);
       const facts: ClockFacts = {
         serial: clock.serialNumber,
         name: clock.name,
         countsAttendance: clock.countsAttendance,
-        connection: readState === "ONLINE" && isSyncStale(clock.syncedAt, now) ? "STALE" : readState,
+        connection: clockConnection(lastSync, clock.syncedAt, now),
         lastSyncAt: clock.syncedAt,
         lastSyncOk: lastSync ? lastSync.ok : null,
         lastSyncError: lastSync?.error ?? null,

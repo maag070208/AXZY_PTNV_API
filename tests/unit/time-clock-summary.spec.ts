@@ -1,13 +1,14 @@
 import { test, expect } from "@playwright/test";
 import {
   buildAlerts,
-  classifyConnection,
+  clockConnection,
   hourlyCounts,
   isSyncStale,
   SYNC_STALE_AFTER_MS,
   type ClockFacts,
   type RosterFacts,
 } from "../../src/modules/time-clock/services/clock-summary";
+import { AUTH_ERROR_MESSAGE } from "../../src/modules/time-clock/services/isapi.client";
 
 // Resumen de estado del reloj (RELOJ_DASHBOARD.md, fase 1). Lógica pura.
 
@@ -30,12 +31,20 @@ const roster = (over: Partial<RosterFacts> = {}): RosterFacts => ({
   ...over,
 });
 
-test.describe("clasificación de conexión", () => {
-  test("sin intento, lectura correcta, rechazo de credenciales y sin respuesta", () => {
-    expect(classifyConnection(null)).toBe("NOT_READ");
-    expect(classifyConnection({ ok: true })).toBe("ONLINE");
-    expect(classifyConnection({ ok: false, authError: true, message: "401" })).toBe("PAUSED_CREDENTIALS");
-    expect(classifyConnection({ ok: false, authError: false, message: "ECONNREFUSED" })).toBe("NO_RESPONSE");
+test.describe("estado del reloj", () => {
+  const now = new Date("2026-12-01T18:00:00Z");
+  const recent = new Date(now.getTime() - 5 * 60_000);
+  const old = new Date(now.getTime() - SYNC_STALE_AFTER_MS - 1);
+
+  test("el último intento manda: si falló no está en línea aunque la copia sea reciente", () => {
+    expect(clockConnection({ ok: false, error: "ECONNREFUSED" }, recent, now)).toBe("NO_RESPONSE");
+    expect(clockConnection({ ok: false, error: AUTH_ERROR_MESSAGE }, recent, now)).toBe("PAUSED_CREDENTIALS");
+    expect(clockConnection({ ok: true, error: null }, recent, now)).toBe("ONLINE");
+  });
+
+  test("sin copia, o con la copia vieja, tampoco está en línea", () => {
+    expect(clockConnection(null, null, now)).toBe("NOT_READ");
+    expect(clockConnection({ ok: true, error: null }, old, now)).toBe("STALE");
   });
 });
 

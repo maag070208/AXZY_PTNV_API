@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { isActiveStaff } from "@core/permissions";
 import { HttpError } from "@core/middlewares/error.middleware";
 import type { MuelleContactInput } from "../models/dto/muelle-v3.dto";
 import type { MuelleActor } from "../models/entity/muelle.entity";
@@ -27,6 +28,8 @@ export interface MuelleDirectoryRow {
   workEmail: string | null;
   contactUpdatedAt: Date | null;
   canEdit: boolean;
+  /** De la plantilla activa; `false` = externo o cuenta de sistema (no suma al total). */
+  isStaff: boolean;
 }
 
 /** Cada quien edita su contacto; RH y el admin de Muelle, el de cualquiera. */
@@ -39,6 +42,9 @@ const DIRECTORY_SELECT = {
   middleName: true,
   paternalSurname: true,
   maternalSurname: true,
+  role: true,
+  employeeNumber: true,
+  payrollType: true,
   jobTitle: true,
   departmentId: true,
   department: { select: { name: true } },
@@ -63,6 +69,7 @@ const toDirectoryRow = (actor: MuelleActor, row: DirectoryRecord): MuelleDirecto
   workEmail: row.workEmail,
   contactUpdatedAt: row.contactUpdatedAt,
   canEdit: canEditContact(actor, row.id),
+  isStaff: isActiveStaff({ ...row, active: true }),
 });
 
 export interface MuelleHomeExtras {

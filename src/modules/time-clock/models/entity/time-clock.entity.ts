@@ -1,3 +1,4 @@
+import type { ConnectionState } from "../../services/clock-summary";
 import type {
   AccessReportSessionRow,
   AccessReportSummary,
@@ -233,6 +234,8 @@ export interface TimeClockDeviceStatus {
   model: string | null;
   lastSerialNo: number;
   syncedAt: Date | null;
+  /** Estado del reloj, con la misma regla en todas las pantallas. */
+  connection: ConnectionState;
   punches: number;
   lastPunch: Date | null;
   /** Corrida en curso de este reloj (p. ej. la carga inicial de su historial). */

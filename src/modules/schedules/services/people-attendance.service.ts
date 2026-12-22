@@ -77,7 +77,7 @@ export class PeopleAttendanceService {
     // `widen`: el reloj entrega también sesiones vecinas al periodo para alinearlas al horario.
     const { people, rows: rawRows, range } = await this.sources[source].sessions({
       ...params,
-      filters: { ...params.filters, widen: true },
+      filters: { ...params.filters, widen: true, wholeStaff: source === "TIME_CLOCK" },
     });
     const now = this.clock();
     const today = localDateKey(new Date(now), range.timezone);
@@ -124,7 +124,7 @@ export class PeopleAttendanceService {
     const from = (params.page - 1) * params.limit;
     return {
       ...paginatedTable(params, visible.slice(from, from + params.limit), visible.length),
-      summary: this.summary(all, range, days, today),
+      summary: this.summary(all, new Set(people.filter((p) => p.staff !== false).map((p) => p.id)), range, days, today),
     };
   }
 
@@ -150,7 +150,10 @@ export class PeopleAttendanceService {
         // Vacaciones/permiso/incapacidad llegan como descanso sintetizado (no son falta);
         // la falta explícita del rol sí lo es aunque no haya horario.
         status: this.rosterStatus(person.id, date, sessions.length > 0, assignments, at.today) ??
-          dayStatus(date, sessions.length > 0, workday, schedule, at),
+          // Sin reloj no se sabe si asistió: nunca es falta, igual que en Pre-nómina.
+          (person.hasClock === false && sessions.length === 0
+            ? "NO_INFO"
+            : dayStatus(date, sessions.length > 0, workday, schedule, at)),
         entryAt: entries[0] ?? null,
         // Mientras sigue en sitio no hay salida que mostrar.
         exitAt: onSite ? null : exits[exits.length - 1] ?? null,
@@ -219,16 +222,19 @@ export class PeopleAttendanceService {
 
   private summary(
     rows: PeopleAttendanceRow[],
+    staffIds: Set<string>,
     range: AccessReportRange,
     days: string[],
     today: string
   ): PeopleAttendanceSummary {
     const sum = (pick: (r: PeopleAttendanceRow) => number) => rows.reduce((acc, r) => acc + pick(r), 0);
-    const withRecords = rows.filter((r) => r.hasRecords).length;
+    const staff = rows.filter((r) => staffIds.has(r.employeeId));
+    const withRecords = staff.filter((r) => r.hasRecords).length;
     return {
-      people: rows.length,
+      people: staff.length,
+      others: rows.length - staff.length,
       withRecords,
-      withoutRecords: rows.length - withRecords,
+      withoutRecords: staff.length - withRecords,
       onSite: rows.filter((r) => r.onSite).length,
       workedMinutes: sum((r) => r.workedMinutes),
       lateDays: sum((r) => r.lateDays),

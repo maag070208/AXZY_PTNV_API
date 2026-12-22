@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
+import { payrollStaffWhere } from "@core/permissions";
 import {
   filterDateRange,
   filterDayRange,
@@ -156,11 +157,21 @@ export class OvertimeService {
           include: { decidedBy: { select: { id: true, name: true } } },
         })
       : [];
+    // Solo personal en nómina, como Pre-nómina e Inicio de RH: así las tres cuentan lo mismo.
+    const payrollIds = new Set(
+      (
+        await this.db.user.findMany({
+          where: { AND: [payrollStaffWhere(), { id: { in: userIds } }] },
+          select: { id: true },
+        })
+      ).map((u) => u.id)
+    );
     const byKey = new Map<string, (typeof approvals)[number]>();
     for (const a of approvals) byKey.set(`${a.userId}|${dateKeyOf(a.date)}`, a);
 
     const rows: OvertimeDayRow[] = [];
     for (const d of days) {
+      if (!payrollIds.has(d.userId)) continue;
       const ap = byKey.get(`${d.userId}|${d.date}`);
       // Días sin extra ni decisión no son "días de tiempo extra".
       if (d.extraMin <= 0 && !ap) continue;

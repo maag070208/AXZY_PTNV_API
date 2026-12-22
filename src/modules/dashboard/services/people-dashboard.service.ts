@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { localDateKey, resolveTimezoneWithConfig } from "@core/utils/timezone";
-import { personnelWhere, scopeOf, type UserPermissions } from "@core/permissions";
+import { activeStaffWhere, personnelWhere, scopeOf, type UserPermissions } from "@core/permissions";
 import type { EmployeeRecordsService } from "@modules/hr";
 import type { WeeklyAttendanceReader } from "@modules/schedules/services/weekly-attendance-reports";
 
@@ -72,7 +72,7 @@ export class PeopleDashboardService {
     const withDisciplinary = scopeOf(actor, "hr.disciplinary_reports") !== "NONE";
 
     const [active, hires, departures, people, disciplinary] = await Promise.all([
-      this.db.user.count({ where: { AND: [personnelWhere()], active: true } }),
+      this.db.user.count({ where: activeStaffWhere() }),
       this.db.user.count({ where: { AND: [personnelWhere()], hireDate: { gte: monthStart, lt: nextMonth } } }),
       this.db.user.count({ where: { AND: [personnelWhere()], deactivatedAt: { gte: monthStart, lt: nextMonth } } }),
       this.db.user.findMany({
@@ -207,6 +207,8 @@ export class PeopleDashboardService {
       approvedExtraMin: summary.approvedExtraMin,
       pendingExtraMin: summary.pendingExtraMin,
       rejectedExtraMin: summary.rejectedExtraMin,
+      // Mismo conteo que la pantalla de Tiempo extra: un día de una persona = una solicitud.
+      pendingDays: report.rows.reduce((acc, r) => acc + r.days.filter((d) => d.approval === "PENDING").length, 0),
       pendingPeople: pending.length,
       topPending: pending
         .sort((a, b) => b.totals.pendingExtraMin - a.totals.pendingExtraMin)
@@ -224,11 +226,10 @@ export class PeopleDashboardService {
     const [clockNumbers, linked, withoutClock, withoutSchedule] = await Promise.all([
       this.db.timeClockPunch.findMany({ distinct: ["employeeNumber"], select: { employeeNumber: true } }),
       this.db.timeClockEmployee.findMany({ select: { employeeNumber: true } }),
-      this.db.user.count({ where: { AND: [personnelWhere()], active: true, timeClockEmployees: { none: {} } } }),
+      this.db.user.count({ where: { AND: [activeStaffWhere()], timeClockEmployees: { none: {} } } }),
       this.db.user.count({
         where: {
-          AND: [personnelWhere()],
-          active: true,
+          AND: [activeStaffWhere()],
           scheduleAssignments: { none: { validFrom: { lte: today }, OR: [{ validTo: null }, { validTo: { gte: today } }] } },
         },
       }),
