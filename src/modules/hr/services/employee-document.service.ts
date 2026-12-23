@@ -2,7 +2,8 @@ import crypto from "crypto";
 import type { PrismaClient } from "@prisma/client";
 import { prismaClient } from "@core/config/database";
 import { HttpError } from "@core/middlewares/error.middleware";
-import { formatDateTime, systemLanguage, t } from "@core/i18n";
+import { systemLanguage, t } from "@core/i18n";
+import { formatDateTime } from "@core/i18n/date-time";
 import { env } from "@core/config/env.config";
 import { downloadObject, publicObjectUrl, uploadObject } from "@core/services/storage";
 import { enqueueEmail, enqueueNotificationEmail } from "@core/services/email-queue";
@@ -124,7 +125,7 @@ export class EmployeeDocumentService {
 
     const lng = await systemLanguage();
     const uploaderName = uploader?.name ?? t("labels.administrator", {}, lng);
-    const uploadDate = formatDateTime(new Date(), lng);
+    const uploadDate = await formatDateTime(new Date(), lng);
     const employeeName = employee?.name ?? t("labels.employee", {}, lng);
 
     // URL pública del documento para el cuerpo del correo (fallback si no se
@@ -280,8 +281,10 @@ export class EmployeeDocumentService {
       contentType: d.mimeType,
     }));
 
+    const language = await systemLanguage();
     const { subject, html } = employeeRegistrationEmail({
-      language: await systemLanguage(),
+      language,
+      date: await formatDateTime(new Date(), language),
       name: user.name,
       employeeNumber: user.employeeNumber,
       jobTitle: user.jobTitle,

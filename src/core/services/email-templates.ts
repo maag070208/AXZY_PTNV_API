@@ -8,7 +8,7 @@
  * solo `<table>`/`<tr>`/`<td>` con estilos inline — nada de flex/grid.
  */
 
-import { formatDateTime, t, type Language } from "@core/i18n";
+import { t, type Language } from "@core/i18n";
 
 const escapeHtml = (value: string): string =>
   value
@@ -221,7 +221,7 @@ export const welcomeEmail = (input: WelcomeEmailInput): EmailContent => {
           fieldRow(f("role"), input.role ?? "EMPLOYEE"),
           fieldRow(f("department"), input.departmentName ?? t("labels.unassigned", {}, lng)),
           fieldRow(f("email"), input.email ?? t("emails.welcomeAdmin.noEmail", {}, lng)),
-          fieldRow(f("registrationDate"), input.registrationDate ?? formatDateTime(new Date(), lng)),
+          fieldRow(f("registrationDate"), input.registrationDate ?? "—"),
           fieldRow(f("createdBy"), input.actorName ?? t("labels.administrator", {}, lng)),
         ])}
         ${hint(t("emails.welcomeAdmin.hint", {}, lng))}
@@ -301,7 +301,7 @@ export const documentUploadedEmail = (input: DocumentUploadedEmailInput): EmailC
           fieldRow(f("document"), docName),
           fieldRow(f("type"), input.typeName ?? "—"),
           fieldRow(f("uploadedBy"), uploader),
-          fieldRow(f("date"), input.date ?? formatDateTime(new Date(), lng)),
+          fieldRow(f("date"), input.date ?? "—"),
         ])}
         ${docLinkBlock(lng, input.docUrl)}
       `,
@@ -495,7 +495,7 @@ export const employeeRegistrationEmail = (input: EmployeeRegistrationEmailInput)
         ${input.departmentName ? row(f("department"), input.departmentName) : ""}
         ${input.email ? row(f("email"), input.email) : ""}
         ${input.createdBy ? row(f("registeredBy"), input.createdBy) : ""}
-        ${row(f("date"), input.date ?? formatDateTime(new Date(), lng))}
+        ${row(f("date"), input.date ?? "—")}
       </table>
       <p style="margin:14px 0 4px 0;font-weight:700;color:${EMAIL_COLORS.ink};">${escapeHtml(t("emails.employeeRegistration.documents", {}, lng))}</p>
       <ul style="margin:0;padding-left:18px;color:${EMAIL_COLORS.ink};font-size:13px;">${docsList}</ul>

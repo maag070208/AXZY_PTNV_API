@@ -571,7 +571,11 @@ test.describe("Overtime — aprobación de tiempo extra (E2E)", () => {
 
     const ctxRh = await contextFor(`e2e_overtime_${RUN}_RH`.toLowerCase());
 
-    // Aunque RH pida PENDIENTE (o no pida status), solo recibe APROBADO.
+    const adminRes = await ctxAdmin.post("overtime/query", { data: { page: 1, limit: 100, filters: baseFilters } });
+    const { summary: adminSummary } = (await adminRes.json()) as OvertimeResponse;
+
+    // Aunque RH pida PENDIENTE (o no pida status), solo recibe APROBADO; del
+    // resto solo sabe cuánto falta, con la misma cifra que ve quien aprueba.
     for (const filters of [{ ...baseFilters, status: "PENDING" }, { ...baseFilters }]) {
       const res = await ctxRh.post("overtime/query", {
         data: { page: 1, limit: 100, filters },
@@ -582,9 +586,9 @@ test.describe("Overtime — aprobación de tiempo extra (E2E)", () => {
       expect(body.data.every((r) => r.status === "APPROVED")).toBe(true);
       expect(findRow(body, personA.id)).toBeDefined();
       expect(findRow(body, personRest.id)).toBeUndefined();
-      expect(body.summary.pendingMinutes).toBe(0);
+      expect(body.summary.pendingMinutes).toBe(adminSummary.pendingMinutes);
+      expect(body.summary.peopleWithPending).toBe(adminSummary.peopleWithPending);
       expect(body.summary.rejectedMinutes).toBe(0);
-      expect(body.summary.peopleWithPending).toBe(0);
     }
   });
 

@@ -68,7 +68,8 @@ export class OvertimeService {
     const base = this.filter(rows, params.filters);
     // RH solo ve lo aprobado: se ignora el `status` pedido y se enmascara el
     // cálculo (`extraMin`) por el snapshot aprobado. El resumen deriva de las
-    // filas visibles, así que pendientes/rechazados quedan en 0 solos.
+    // filas visibles, salvo lo pendiente: RH ve cuánto falta (sin el detalle),
+    // con la misma cifra que Inicio de RH.
     const visibleBase = onlyApproved
       ? base.filter((r) => r.status === "APPROVED").map((r) => ({ ...r, extraMin: r.approvedExtraMin }))
       : base;
@@ -76,9 +77,14 @@ export class OvertimeService {
     const visible = status && status !== "ALL" ? visibleBase.filter((r) => r.status === status) : visibleBase;
     const ordered = this.sort(visible, params.sort);
     const from = (params.page - 1) * params.limit;
+    const summary = this.summaryOf(visibleBase, range);
+    if (onlyApproved) {
+      const { pendingDays, pendingMinutes, peopleWithPending } = this.summaryOf(base, range);
+      Object.assign(summary, { pendingDays, pendingMinutes, peopleWithPending });
+    }
     return {
       ...paginatedTable(params, ordered.slice(from, from + params.limit), ordered.length),
-      summary: this.summaryOf(visibleBase, range),
+      summary,
     };
   }
 

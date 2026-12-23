@@ -63,12 +63,6 @@ export const label = (group: LabelGroup, code: string, language?: Language): str
 export const translateValidation = (message: string, language?: Language): string =>
   lookup(catalogs[language ?? currentLanguage()], `validation.${message}`) ?? message;
 
-const DATE_LOCALES: Record<Language, string> = { es: "es-MX", en: "en-US" };
-
-/** Fecha y hora legibles en el idioma indicado (correos). */
-export const formatDateTime = (date: Date, language: Language): string =>
-  date.toLocaleString(DATE_LOCALES[language]);
-
 // --- idioma del sistema (sys_config LANGUAGE) --------------------------------
 
 type SystemLanguageReader = () => Promise<string | null>;

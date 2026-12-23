@@ -28,6 +28,7 @@ import { asyncHandler } from "@core/utils/asyncHandler";
 import { localDateKey, resolveTimezone } from "@core/utils/timezone";
 import { setSysConfigService } from "@core/services/mail";
 import { LANGUAGE_CONFIG_KEY, setSystemLanguageReader } from "@core/i18n";
+import { setSystemTimezoneReader } from "@core/i18n/date-time";
 import { registerPath } from "@core/swagger/registry";
 import { prismaClient } from "@core/config/database";
 
@@ -183,6 +184,8 @@ setSysConfigService(sysConfigService);
 
 // Idioma del sistema para mensajes, correos y notificaciones (sys_config LANGUAGE).
 setSystemLanguageReader(async () => (await sysConfigService.get(LANGUAGE_CONFIG_KEY))?.value ?? null);
+// Zona horaria del hotel para las horas de correos y notificaciones.
+setSystemTimezoneReader(async (key) => (await sysConfigService.get(key))?.value ?? null);
 
 const apiRouter = Router();
 

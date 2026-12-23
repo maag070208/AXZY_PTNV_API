@@ -5,7 +5,8 @@ import { normalizeReason } from "@core/services/mail-errors";
 import { deliverEmail } from "@core/services/mail";
 import { testEmail } from "@core/services/email-templates";
 import { env } from "@core/config/env.config";
-import { currentLanguage, formatDateTime } from "@core/i18n";
+import { currentLanguage } from "@core/i18n";
+import { formatDateTime } from "@core/i18n/date-time";
 import { z } from "zod";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { paginatedQuery } from "@core/db/table";
@@ -188,7 +189,7 @@ export class EmailLogService {
   ): Promise<{ ok: boolean; dryRun: boolean; reason?: string }> {
     const { to } = z.object({ to: z.string().trim().email() }).parse(input);
     const lng = currentLanguage();
-    const email = testEmail({ language: lng, actor: actor?.name ?? "—", date: formatDateTime(new Date(), lng) });
+    const email = testEmail({ language: lng, actor: actor?.name ?? "—", date: await formatDateTime(new Date(), lng) });
     const result = await deliverEmail({ to, ...email, skipStakeholders: true });
     if (this.audit) {
       await this.audit({

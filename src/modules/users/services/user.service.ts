@@ -4,7 +4,8 @@ import { hashPassword } from "@core/utils/security";
 import { HttpError } from "@core/middlewares/error.middleware";
 import { DEFAULT_ROLE_KEY, canAnyScope, isRole, roleKeys } from "@core/permissions";
 import type { JwtPayload } from "@core/utils/security";
-import { formatDateTime, systemLanguage, t } from "@core/i18n";
+import { systemLanguage, t } from "@core/i18n";
+import { formatDateTime } from "@core/i18n/date-time";
 import { paginatedQuery } from "@core/db/table";
 import {
   filterBool,
@@ -302,7 +303,7 @@ export class UserService {
           select: { name: true },
         }))?.name ?? t("labels.unassigned", {}, lng)
       : t("labels.unassigned", {}, lng);
-    const registrationDate = formatDateTime(new Date(), lng);
+    const registrationDate = await formatDateTime(new Date(), lng);
 
     {
       const { subject, html } = welcomeEmail({
@@ -601,7 +602,7 @@ export class UserService {
 
     // Notificación in-app a admin/HR (fire-and-forget).
     const lng = await systemLanguage();
-    const retirementDate = formatDateTime(
+    const retirementDate = await formatDateTime(
       result.updated.deactivatedAt ? new Date(result.updated.deactivatedAt) : new Date(),
       lng
     );
@@ -722,7 +723,7 @@ export class UserService {
     });
     const lng = await systemLanguage();
     const actorName = actor?.name ?? t("labels.administrator", {}, lng);
-    const date = formatDateTime(new Date(), lng);
+    const date = await formatDateTime(new Date(), lng);
 
     // Notificación al empleado reactivado (fire-and-forget, vía cola). Solo si
     // tiene correo propio.
