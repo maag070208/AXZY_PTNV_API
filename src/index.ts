@@ -5,6 +5,7 @@ import { prismaClient } from "@core/config/database";
 import { seedPermissionsFromFixtures } from "@core/permissions";
 import { seedPoliciesFromFixtures } from "@core/policies";
 import { startBackupScheduler } from "@core/backup";
+import { startLicensePoller } from "@core/license";
 import { startEmailWorker } from "@core/services/email-queue";
 import { startHotelPurchaseWorker, startHotelHistoryRetention } from "@modules/hotel-store";
 import { startInventoryAuditWorker, startTimeClockWorker, startKitchenAlertsWorker, ensureGenericDeviceType, sysConfigService } from "@modules/api.router";
@@ -101,5 +102,8 @@ if (process.env.NODE_ENV !== "test") {
     startHotelHistoryRetention();
     // Respaldo diario de la base (pg_dump) a BACKUP_HOUR y uno al arrancar si el último tiene más de 24 h. Solo producción con BACKUP_DIR.
     startBackupScheduler();
+    // Verificación de licencia contra la Central: modo prueba (marca de agua) si
+    // el hotel está suspendido por falta de pago. Apagado sin LICENSE_DEVICE_CODE.
+    startLicensePoller();
   })();
 }

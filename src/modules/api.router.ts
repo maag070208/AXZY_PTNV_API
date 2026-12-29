@@ -22,6 +22,7 @@ import { shouldAutoEnroll, runAutoEnroll } from "./time-clock/services/clock-aut
 import { createHotelModule } from "./hotel-store";
 import { createSuppliersModule } from "./suppliers";
 import { createMuelleModule } from "./muelle";
+import { createLicenseModule } from "./license";
 import { createOvertimeModule } from "./overtime";
 import { EmployeeDocumentService } from "./hr/services/employee-document.service";
 import { asyncHandler } from "@core/utils/asyncHandler";
@@ -294,5 +295,6 @@ apiRouter.use("/kitchen", kitchenRouter);
 apiRouter.use("/hotel", hotelRouter);
 apiRouter.use("/suppliers", createSuppliersModule(auditPort.createLog));
 apiRouter.use("/muelle", createMuelleModule({ notifications: notificationService }).router);
+apiRouter.use("/license", createLicenseModule());
 
 export default apiRouter;

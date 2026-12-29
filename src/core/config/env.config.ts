@@ -89,4 +89,15 @@ export const env = {
     return Number.isInteger(hour) && hour >= 0 && hour <= 23 ? hour : 3;
   })(),
   BACKUP_KEEP_DAYS: parseInt(process.env.BACKUP_KEEP_DAYS ?? "14", 10),
+
+  // Licencia / modo prueba por falta de pago. El servidor del hotel consulta a la
+  // Central (AxzyCentral) con su código de dispositivo; si la Central responde
+  // SUSPENDED (o el código fue revocado), la web muestra una marca de agua
+  // "versión de prueba". Nada se bloquea. `LICENSE_DEVICE_CODE` vacío = apagado
+  // (siempre con licencia). Fail-open: si la Central no responde, se conserva el
+  // último estado conocido y nunca se marca modo prueba por una caída de red.
+  LICENSE_API_URL:
+    process.env.LICENSE_API_URL || "https://axzycentralapi-production.up.railway.app/api/v1",
+  LICENSE_DEVICE_CODE: process.env.LICENSE_DEVICE_CODE || "",
+  LICENSE_POLL_MS: parseInt(process.env.LICENSE_POLL_MS ?? "3600000", 10),
 };
