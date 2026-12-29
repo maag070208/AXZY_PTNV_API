@@ -20,6 +20,13 @@ test.describe("stateFromCentral", () => {
     expect(s.reason).toBe("suspended");
   });
 
+  test("el switch de modo pruebas activa la marca sin suspender", () => {
+    const s = stateFromCentral({ status: "ACTIVE", trial: true }, now);
+    expect(s.trial).toBe(true);
+    expect(s.reason).toBe("trial");
+    expect(stateFromCentral({ status: "ACTIVE", trial: false }, now).trial).toBe(false);
+  });
+
   test("un estado desconocido no activa el modo prueba (fail-open)", () => {
     expect(stateFromCentral({}, now).trial).toBe(false);
     expect(stateFromCentral({ status: "WHATEVER" }, now).trial).toBe(false);

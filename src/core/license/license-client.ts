@@ -4,20 +4,20 @@ import { logger } from "@core/utils/logger";
 /**
  * Verificación de licencia contra la Central (AxzyCentral). El servidor del hotel
  * consulta periódicamente `GET {LICENSE_API_URL}/license` con su código de
- * dispositivo. Si la Central responde `SUSPENDED` (o el código fue revocado), la
- * web muestra una marca de agua "versión de prueba" — nada se bloquea.
+ * dispositivo. Si la Central enciende el modo pruebas (`trial: true`), responde
+ * `SUSPENDED` o el código fue revocado, la web muestra una marca de agua "versión de prueba" — nada se bloquea.
  *
  * Fail-open a propósito: sin código, la verificación queda apagada (siempre con
  * licencia); si la Central no responde, se conserva el último estado conocido y
  * nunca se activa el modo prueba por una caída de red.
  */
 
-export type LicenseReason = "suspended" | "revoked" | "disabled" | null;
+export type LicenseReason = "trial" | "suspended" | "revoked" | "disabled" | null;
 
 export interface PublicLicenseState {
   /** true → la web debe pintar la marca de agua de "versión de prueba". */
   trial: boolean;
-  /** Motivo estable, para logs y UI: suspended | revoked | disabled | null. */
+  /** Motivo estable, para logs y UI: trial | suspended | revoked | disabled | null. */
   reason: LicenseReason;
   /** Nombre del cliente según la Central, si se conoce. */
   tenant: string | null;
@@ -27,6 +27,8 @@ export interface PublicLicenseState {
 
 interface CentralLicense {
   status?: string;
+  /** Switch "Modo pruebas" de la Central (las versiones viejas no lo mandan). */
+  trial?: boolean;
   tenant?: { name?: string };
 }
 
@@ -34,8 +36,8 @@ interface CentralLicense {
 export const stateFromCentral = (body: CentralLicense, now: Date): PublicLicenseState => {
   const suspended = String(body.status ?? "").toUpperCase() === "SUSPENDED";
   return {
-    trial: suspended,
-    reason: suspended ? "suspended" : null,
+    trial: suspended || body.trial === true,
+    reason: suspended ? "suspended" : body.trial === true ? "trial" : null,
     tenant: body.tenant?.name ?? null,
     checkedAt: now.toISOString(),
   };
